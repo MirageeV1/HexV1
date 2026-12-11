@@ -1266,7 +1266,7 @@ function World:watchKill(target, alive, watches)
     local object = target.instance
     if not object or target.kind == "Sprout" or target.stage ~= "Active" or watches[object] then return end
     local humanoid = object:FindFirstChildOfClass("Humanoid")
-    if not humanoid then return end
+    if not humanoid or humanoid.Health <= 0 then return end
     self.monsterIds[object] = self.monsterIds[object] or (game.JobId .. ":" .. self.runtime.services.HttpService:GenerateGUID(false))
     local function confirm()
         if alive() and self.runtime.session.running and humanoid.Health <= 0 then
@@ -1274,7 +1274,6 @@ function World:watchKill(target, alive, watches)
         end
     end
     watches[object] = humanoid.Died:Connect(confirm)
-    confirm()
 end
 
 function World:farm(target, alive, status, interrupt)
