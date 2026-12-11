@@ -4,7 +4,7 @@ local Modules = {}
 Modules.Core = (function()
 local Core = {}
 
-Core.Version = "0.3.0-dev"
+Core.Version = "0.4.0-dev"
 Core.ProtocolVersion = 2
 Core.ManifestUrl = "https://raw.githubusercontent.com/MirageeV1/HexV1/refs/heads/main/MirageHop.version.json"
 Core.PlaceId = 1537690962
@@ -22,7 +22,7 @@ Core.Defaults = {
     lowGraphics = false, render3d = true, autoConvert = true,
     autoResume = true, reconnect = true,
     movementRetries = 2, movementSegment = 24, stuckSeconds = 0.9,
-    statsOverlay = true, webhookReports = false, webhookMinutes = 10,
+    statsOverlay = true, reducedMotion = false, webhookReports = false, webhookMinutes = 10,
     -- Add exact texture IDs here if the current game catalog cannot be read.
     tokenPriorities = {},
 }
@@ -1890,557 +1890,893 @@ return Controller
 end)()
 
 Modules.UI = (function()
-local Core = Modules.Core
-local Stats = Modules.Stats
+local Core, Stats = Modules.Core, Modules.Stats
 local UI = {}
 UI.__index = UI
 
-local colors = {
-    background = Color3.fromRGB(15, 18, 27), panel = Color3.fromRGB(22, 27, 39),
-    card = Color3.fromRGB(30, 36, 50), input = Color3.fromRGB(37, 44, 60),
-    accent = Color3.fromRGB(133, 176, 255), text = Color3.fromRGB(235, 240, 252),
-    muted = Color3.fromRGB(147, 161, 185), green = Color3.fromRGB(114, 222, 181),
-    red = Color3.fromRGB(246, 139, 151), line = Color3.fromRGB(44, 53, 72),
+local C = {
+    bg = Color3.fromRGB(15, 17, 24), rail = Color3.fromRGB(20, 22, 31),
+    card = Color3.fromRGB(25, 28, 39), raised = Color3.fromRGB(33, 37, 51),
+    hover = Color3.fromRGB(43, 47, 65), line = Color3.fromRGB(43, 47, 63),
+    accent = Color3.fromRGB(179, 161, 255), selected = Color3.fromRGB(49, 42, 75),
+    text = Color3.fromRGB(239, 240, 248), muted = Color3.fromRGB(151, 158, 181),
+    green = Color3.fromRGB(126, 225, 188), red = Color3.fromRGB(248, 146, 160),
+    amber = Color3.fromRGB(239, 202, 139),
+}
+local pages = {
+    { "Overview", "01", "Your swarm, at a glance." },
+    { "Hunting", "02", "Choose what to hunt, then set the order." },
+    { "Loot & planters", "03", "Make every stop count." },
+    { "Rewards", "04", "See what this session has earned." },
+    { "Accounts", "05", "One main. A coordinated search team." },
+    { "Settings", "06", "Tune movement, timing and appearance." },
+    { "Diagnostics", "07", "Connection details and useful checks." },
+}
+UI.SliderRanges = {
+    minLevel = { 1, 100, 1, "level" }, maxLevel = { 1, 100, 1, "level" },
+    mondoMinutes = { 1, 15, 1, "min" }, lootSeconds = { 3, 90, 1, "sec" },
+    lootRadius = { 10, 160, 1, "studs" }, harvestAt = { 0.1, 1, 0.05, "%", 100 },
+    scanSeconds = { 3, 120, 1, "sec" }, hopSeconds = { 2, 60, 1, "sec" },
+    moveSpeed = { 16, 250, 1, "studs / sec" }, movementRetries = { 0, 4, 1, "retries" },
+    fightSeconds = { 30, 1200, 5, "sec" }, webhookMinutes = { 1, 1440, 1, "min" },
 }
 local function make(class, properties, parent)
-    local object = Instance.new(class)
-    for key, value in pairs(properties) do object[key] = value end
-    object.Parent = parent
-    return object
+    local node = Instance.new(class)
+    for key, value in pairs(properties) do node[key] = value end
+    node.Parent = parent
+    return node
 end
-local function round(object, radius) make("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, object) end
-local function label(parent, text, size, color)
-    return make("TextLabel", { BackgroundTransparency = 1, Text = text, TextSize = size or 14,
-        Font = Enum.Font.Gotham, TextColor3 = color or colors.text,
-        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
-        Size = UDim2.new(1, 0, 0, 24), TextWrapped = true }, parent)
+local function corner(node, radius) make("UICorner", { CornerRadius = UDim.new(0, radius or 10) }, node) end
+local function stroke(node, color) return make("UIStroke", { Color = color or C.line, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, node) end
+local function text(parent, value, size, color)
+    return make("TextLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, Text = value, TextSize = size or 13,
+        TextColor3 = color or C.text, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center, TextWrapped = true, Size = UDim2.new(1, 0, 0, 24) }, parent)
+end
+local function placeText(parent, value, x, y, width, height, size, color)
+    local node = text(parent, value, size, color)
+    node.Position = UDim2.fromOffset(x, y); node.Size = width and UDim2.fromOffset(width, height) or UDim2.new(1, -x * 2, 0, height)
+    return node
+end
+local function panel(parent, name, height)
+    local node = make("Frame", { Name = name, Size = UDim2.new(1, -6, 0, height), BackgroundColor3 = C.card, BorderSizePixel = 0 }, parent)
+    corner(node, 10); stroke(node)
+    return node
+end
+local function finite(value) return type(value) == "number" and value == value and math.abs(value) < math.huge end
+local function buttonNode(parent, name, title)
+    local node = make("TextButton", { Name = name, Text = title, Font = Enum.Font.GothamMedium, TextSize = 12,
+        TextColor3 = C.text, BackgroundColor3 = C.raised, BorderSizePixel = 0, AutoButtonColor = false, Selectable = true }, parent)
+    corner(node, 8)
+    return node
 end
 
-function UI.new(controller)
-    local self = setmetatable({ controller = controller, runtime = controller.runtime, tab = "Overview", alive = true, nav = {}, dropdowns = {} }, UI)
-    local runtime = self.runtime
-    self.gui = make("ScreenGui", { Name = "MirageHop", ResetOnSpawn = false, DisplayOrder = 90, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, runtime:guiParent())
-    local camera = workspace.CurrentCamera
-    local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
-    local width, height = math.min(730, viewport.X - 30), math.min(570, viewport.Y - 40)
-    self.frame = make("Frame", { Name = "Panel", Size = UDim2.fromOffset(width, height),
-        Position = UDim2.new(0.5, -width / 2, 0.5, -height / 2), BackgroundColor3 = colors.background, BorderSizePixel = 0 }, self.gui)
-    round(self.frame, 12)
-    make("UIStroke", { Color = colors.line, Thickness = 1 }, self.frame)
-    local titlebar = make("Frame", { Size = UDim2.new(1, 0, 0, 55), BackgroundTransparency = 1, Active = true }, self.frame)
-    local title = label(titlebar, "MIRAGEHOP", 19, colors.accent)
-    title.Font = Enum.Font.GothamBold; title.Position = UDim2.fromOffset(20, 10); title.Size = UDim2.fromOffset(190, 25)
-    local version = label(titlebar, "BEE SWARM  /  DEVELOPMENT BUILD", 10, colors.muted)
-    version.Position = UDim2.fromOffset(210, 12); version.Size = UDim2.new(1, -290, 0, 22)
-    local hide = make("TextButton", { Text = "—", TextColor3 = colors.muted, Font = Enum.Font.GothamBold, TextSize = 20,
-        BackgroundTransparency = 1, Size = UDim2.fromOffset(38, 35), Position = UDim2.new(1, -47, 0, 8) }, titlebar)
-    runtime:connect(hide.MouseButton1Click, function() self.frame.Visible = false end)
-    make("Frame", { Size = UDim2.new(1, -30, 0, 1), Position = UDim2.fromOffset(15, 54), BorderSizePixel = 0, BackgroundColor3 = colors.line }, self.frame)
-    local sidebar = make("Frame", { Position = UDim2.fromOffset(12, 72), Size = UDim2.new(0, 142, 1, -160), BackgroundTransparency = 1 }, self.frame)
-    make("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
-    for index, name in ipairs({ "Overview", "Hunting", "Loot & planters", "Rewards", "Accounts", "Settings", "Diagnostics" }) do
-        local button = make("TextButton", { LayoutOrder = index, Size = UDim2.new(1, 0, 0, 37), BackgroundColor3 = colors.panel,
-            Text = name, TextColor3 = colors.muted, Font = Enum.Font.GothamMedium, TextSize = 12, BorderSizePixel = 0 }, sidebar)
-        round(button, 7)
-        self.nav[name] = button
-        runtime:connect(button.MouseButton1Click, function() self:show(name) end)
+function UI:animate(node, properties)
+    local changed = false
+    for key, value in pairs(properties) do if node[key] ~= value then changed = true; break end end
+    if not changed then return end
+    local service = self.runtime.services.TweenService
+    if not self.runtime.config.reducedMotion and service then
+        local ok = pcall(function()
+            if self.tweens[node] then self.tweens[node]:Cancel() end
+            local tween = service:Create(node, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), properties)
+            self.tweens[node] = tween; tween:Play()
+        end)
+        if ok then return end
     end
-    self.content = make("ScrollingFrame", { Position = UDim2.fromOffset(169, 72), Size = UDim2.new(1, -186, 1, -162),
-        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = colors.accent,
-        AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y }, self.frame)
-    make("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 10) }, self.content)
-    self.footer = label(self.frame, "Right Shift to show or hide", 11, colors.muted)
-    self.footer.Position = UDim2.new(0, 20, 1, -79); self.footer.Size = UDim2.new(1, -40, 0, 22)
-    self.start = make("TextButton", { Text = "START MIRAGEHOP", Font = Enum.Font.GothamBold, TextSize = 12,
-        TextColor3 = colors.background, BackgroundColor3 = colors.accent, BorderSizePixel = 0,
-        Position = UDim2.new(0, 20, 1, -48), Size = UDim2.new(1, -40, 0, 33) }, self.frame)
-    round(self.start, 7)
-    runtime:connect(self.start.MouseButton1Click, function()
-        self:closeDropdowns()
-        if controller.running then controller:stop() else controller:start() end
+    for key, value in pairs(properties) do node[key] = value end
+end
+
+function UI:notify(message, tone)
+    if not self.alive then return end
+    self.footer.Text = message
+    self.footer.TextColor3 = tone == "error" and C.red or tone == "info" and C.amber or C.muted
+    self.noticeUntil = os.clock() + 6
+end
+
+function UI:locked(key)
+    return self.controller.running and key ~= nil and key ~= "statsOverlay" and key ~= "reducedMotion"
+end
+
+function UI:wire(node, callback, options)
+    options = options or {}
+    local entry = { node = node, options = options }
+    table.insert(self.buttons, entry)
+    local function baseColor() return options.primary and C.accent or options.danger and C.selected or C.raised end
+    node.MouseEnter:Connect(function() entry.hovered = true; if self.alive and not entry.disabled then self:animate(node, { BackgroundColor3 = options.primary and C.accent or C.hover }) end end)
+    node.MouseLeave:Connect(function() entry.hovered = false; if self.alive then self:animate(node, { BackgroundColor3 = baseColor() }) end end)
+    node.Activated:Connect(function()
+        if not self.alive then return end
+        local reason = self:locked(options.key) and "Stop farming to edit these settings" or (options.disabled and options.disabled())
+        if reason then self:notify(reason, "info"); return end
+        local ok, err = pcall(callback)
+        if not ok then
+            self:notify("This action could not finish. Check Diagnostics.", "error")
+            if self.runtime.log then self.runtime:log("UI action: " .. tostring(err)) end
+        end
         self:refresh()
     end)
-    runtime:connect(runtime.services.UserInputService.InputBegan, function(input, processed)
-        if input.KeyCode == Enum.KeyCode.RightShift and not processed and not runtime.services.UserInputService:GetFocusedTextBox() then self.frame.Visible = not self.frame.Visible end
-    end)
-    local dragging, origin, frameOrigin
-    runtime:connect(titlebar.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging, origin, frameOrigin = true, input.Position, self.frame.Position
-        end
-    end)
-    runtime:connect(runtime.services.UserInputService.InputEnded, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
-    end)
-    runtime:connect(runtime.services.UserInputService.InputChanged, function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - origin
-            local screen = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or viewport
-            local x = frameOrigin.X.Scale * screen.X + frameOrigin.X.Offset + delta.X
-            local y = frameOrigin.Y.Scale * screen.Y + frameOrigin.Y.Offset + delta.Y
-            self.frame.Position = UDim2.fromOffset(math.clamp(x, 0, math.max(0, screen.X - width)), math.clamp(y, 0, math.max(0, screen.Y - 55)))
-        end
-    end)
-    self:makeStatsOverlay()
-    table.insert(controller.listeners, function() if self.alive then self:refresh() end end)
-    self:show("Overview")
-    task.spawn(function()
-        while self.alive do self:refresh(); task.wait(0.75) end
-    end)
-    return self
+    entry.color = baseColor
+    return node
+end
+
+function UI:addSearch(node, title)
+    local entry = { node = node, title = title:lower(), section = self.currentSection }
+    table.insert(self.searchables, entry)
+    return node
+end
+
+function UI:filter(query)
+    query = query:lower():match("^%s*(.-)%s*$")
+    local found, sections = 0, {}
+    for _, entry in ipairs(self.searchables) do
+        local visible = query == "" or entry.title:find(query, 1, true) ~= nil
+        entry.node.Visible = visible
+        if visible then found = found + 1; if entry.section then sections[entry.section] = true end end
+    end
+    for _, section in ipairs(self.sections) do section.Visible = query == "" or sections[section] == true end
+    if self.empty then self.empty.Visible = found == 0 end
+    self.clearSearch.Visible = query ~= ""
+    self.content.CanvasPosition = Vector2.zero
 end
 
 function UI:change(key, value)
-    if self.controller.running and key ~= "statsOverlay" then self.footer.Text = "Stop MirageHop before changing settings"; return false end
+    if self:locked(key) then self:notify("Stop farming to edit these settings", "info"); return false end
     self.runtime.config[key] = value
     self.runtime.config = Core.normalize(self.runtime.config)
     local ok = self.runtime:save()
-    self.footer.Text = ok and "Settings saved for this account" or "Settings active for this session; file save unavailable"
+    self:notify(ok and "Saved for this account" or "Active for this session; file save unavailable", ok and nil or "info")
+    self:refresh()
     return true
 end
 
-function UI:resetCounters()
-    if self.controller.running then self.footer.Text = "Stop farming before resetting session stats"; return end
-    if self.runtime.resetSession then self.runtime:resetSession()
-    else
-        local tracker = Stats.new(self.runtime.session)
-        tracker:resetSession(os.time()); self.runtime:save()
-    end
-    self.footer.Text = "Session reset; all-time totals preserved"
+function UI:setVisible(visible)
+    if not visible then self:finishSlider(true); self:closeDropdowns() end
+    self.frame.Visible = visible
     self:refresh()
 end
 
-function UI:statsText(snapshot)
-    return table.concat({
-        "Session stingers: " .. snapshot.sessionStingers,
-        "Total stingers held: " .. (snapshot.heldStingers and tostring(snapshot.heldStingers) or "Unavailable"),
-        "All-time stingers gained: " .. snapshot.allTimeStingers,
-        "Session kills (observed): " .. snapshot.sessionKills,
-        "All-time kills (observed): " .. snapshot.allTimeKills,
-        "Stingers per hour: " .. (snapshot.perHour and string.format("%.0f", snapshot.perHour) or "Warming up"),
-        "Session time: " .. Stats.duration(snapshot.sessionTime),
-        "Total active time: " .. Stats.duration(snapshot.totalTime),
-    }, "\n")
-end
-
-function UI:makeStatsOverlay()
-    local runtime = self.runtime
-    self.statsFrame = make("Frame", { Name = "StatsOverlay", Position = UDim2.fromOffset(18, 18), Size = UDim2.fromOffset(250, 350),
-        BackgroundColor3 = colors.background, BorderSizePixel = 0, Active = true }, self.gui)
-    round(self.statsFrame, 10)
-    make("UIStroke", { Color = colors.line, Thickness = 1 }, self.statsFrame)
-    local header = label(self.statsFrame, "MIRAGEHOP / STATS", 14, colors.accent)
-    header.Position = UDim2.fromOffset(12, 9); header.Size = UDim2.new(1, -22, 0, 25); header.Font = Enum.Font.GothamBold
-    self.hudStatus = label(self.statsFrame, "Ready", 11, colors.green)
-    self.hudStatus.Position = UDim2.fromOffset(12, 41); self.hudStatus.Size = UDim2.new(1, -24, 0, 42)
-    self.hudStats = label(self.statsFrame, "", 12, colors.text)
-    self.hudStats.Position = UDim2.fromOffset(12, 88); self.hudStats.Size = UDim2.new(1, -24, 0, 210)
-    self.hudStats.TextYAlignment = Enum.TextYAlignment.Top
-    self.hudReset = make("TextButton", { Text = "Reset session", Position = UDim2.new(0, 12, 1, -40), Size = UDim2.new(1, -24, 0, 28),
-        BackgroundColor3 = colors.input, TextColor3 = colors.accent, Font = Enum.Font.GothamMedium, TextSize = 11, BorderSizePixel = 0 }, self.statsFrame)
-    round(self.hudReset, 6)
-    runtime:connect(self.hudReset.MouseButton1Click, function() self:resetCounters() end)
-    local dragging, origin, start
-    runtime:connect(self.statsFrame.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging, origin, start = true, input.Position, self.statsFrame.Position end
-    end)
-    runtime:connect(runtime.services.UserInputService.InputEnded, function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end end)
-    runtime:connect(runtime.services.UserInputService.InputChanged, function(input)
-        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-            local delta = input.Position - origin
-            local viewport = workspace.CurrentCamera.ViewportSize
-            self.statsFrame.Position = UDim2.fromOffset(math.clamp(start.X.Offset + delta.X, 0, math.max(0, viewport.X - 250)), math.clamp(start.Y.Offset + delta.Y, 0, math.max(0, viewport.Y - 40)))
+function UI:dragWindow(handle, target)
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            self.windowDrag = { pointer = input, kind = input.UserInputType, origin = input.Position, start = target.Position, target = target }
         end
     end)
 end
 
-function UI:webhookInput()
-    local frame = self:row("Discord webhook URL (saved privately)", 74)
-    frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(1, -20, 0, 29)
-    local input = make("TextBox", { Name = "WebhookInput", Position = UDim2.fromOffset(10, 34), Size = UDim2.new(1, -20, 0, 29),
-        BackgroundColor3 = colors.input, TextColor3 = colors.text, PlaceholderColor3 = colors.muted,
-        PlaceholderText = "Paste URL here; it clears after saving", Text = "", Font = Enum.Font.Gotham, TextSize = 11,
-        ClearTextOnFocus = false, BorderSizePixel = 0 }, frame)
-    round(input, 6)
-    input.FocusLost:Connect(function()
-        local url = input.Text:match("^%s*(.-)%s*$")
-        input.Text = ""
-        if url == "" then return end
-        if self.controller.running then self.footer.Text = "Stop farming before changing the webhook"; return end
-        if not Modules.Notifications.validUrl(url) then self.footer.Text = "Use a valid HTTPS Discord webhook URL"; return end
-        local saved = self.runtime:saveWebhook(url)
-        self.footer.Text = saved and "Webhook saved privately on this PC" or "Could not save webhook"
+function UI:layout()
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+    local width, height = math.max(280, math.min(920, viewport.X - 24)), math.max(320, math.min(650, viewport.Y - 24))
+    local compact = width < 720
+    local side = compact and 62 or 178
+    local x = side + 22
+    self.narrow = width - x - 22 < 460
+    self.width, self.height, self.contentWidth = width, height, width - x - 22
+    self.frame.Size = UDim2.fromOffset(width, height)
+    local old = self.frame.Position
+    local px = old.X.Scale * viewport.X + old.X.Offset
+    local py = old.Y.Scale * viewport.Y + old.Y.Offset
+    self.frame.Position = UDim2.fromOffset(math.clamp(px, 0, math.max(0, viewport.X - width)), math.clamp(py, 0, math.max(0, viewport.Y - height)))
+    self.sidebar.Size = UDim2.new(0, side, 1, 0)
+    self.titleDrag.Position = UDim2.fromOffset(side, 0); self.titleDrag.Size = UDim2.new(1, -side - 54, 0, 78)
+    self.brandText.Visible, self.brandHint.Visible, self.accountName.Visible = not compact, not compact, not compact
+    self.sideVersion.Text = compact and "0.4" or Core.Version
+    for name, node in pairs(self.nav) do
+        node.Text = compact and self.navNumbers[name] or name
+        node.TextXAlignment = compact and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+        node:FindFirstChildOfClass("UIPadding").PaddingLeft = UDim.new(0, compact and 0 or 14)
+    end
+    self.pageTitle.Position = UDim2.fromOffset(x, 19); self.pageTitle.Size = UDim2.new(1, -x - 164, 0, 30)
+    self.pageHint.Position = UDim2.fromOffset(x, 52); self.pageHint.Size = UDim2.new(1, -x - 24, 0, 20)
+    self.searchWrap.Position = UDim2.fromOffset(x, 88); self.searchWrap.Size = UDim2.new(1, -x - 22, 0, 36)
+    self.content.Position = UDim2.fromOffset(x, 140); self.content.Size = UDim2.new(1, -x - 18, 1, -226)
+    self.bottomLine.Position = UDim2.new(0, x, 1, -76); self.bottomLine.Size = UDim2.new(1, -x - 22, 0, 1)
+    self.footer.Position = UDim2.new(0, x, 1, -63); self.footer.Size = UDim2.new(1, -x - 192, 0, 45)
+    self.start.Position = UDim2.new(1, -176, 1, -61); self.start.Size = UDim2.fromOffset(154, 40)
+    self.headerState.Visible = width >= 480
+    self.navTooltip.Visible = false
+    self.statsFrame.Position = UDim2.fromOffset(math.clamp(self.statsFrame.Position.X.Offset, 0, math.max(0, viewport.X - 278)), math.clamp(self.statsFrame.Position.Y.Offset, 0, math.max(0, viewport.Y - 366)))
+end
+
+function UI.new(controller)
+    local self = setmetatable({ controller = controller, runtime = controller.runtime, tab = "Overview", alive = true,
+        nav = {}, navNumbers = {}, dropdowns = {}, buttons = {}, controls = {}, searchables = {}, sections = {}, tweens = setmetatable({}, { __mode = "k" }) }, UI)
+    local runtime = self.runtime
+    self.gui = make("ScreenGui", { Name = "MirageHop", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 90, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, runtime:guiParent())
+    local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+    self.frame = make("Frame", { Name = "Panel", Size = UDim2.fromOffset(920, 650), Position = UDim2.fromOffset(math.max(0, (viewport.X - 920) / 2), math.max(0, (viewport.Y - 650) / 2)),
+        BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true }, self.gui)
+    corner(self.frame, 14); stroke(self.frame)
+    self.sidebar = make("Frame", { Name = "Sidebar", BackgroundColor3 = C.rail, BorderSizePixel = 0 }, self.frame)
+    corner(self.sidebar, 14)
+    local monogram = buttonNode(self.sidebar, "BrandHome", "M")
+    monogram.Position = UDim2.fromOffset(14, 22); monogram.Size = UDim2.fromOffset(34, 34)
+    monogram.BackgroundColor3, monogram.TextColor3, monogram.TextSize = C.selected, C.accent, 20
+    monogram.Activated:Connect(function() self:show("Overview") end)
+    self.brandText = placeText(self.sidebar, "miragehop", 57, 21, 112, 23, 16, C.text); self.brandText.Font = Enum.Font.GothamBold
+    self.brandHint = placeText(self.sidebar, "BEE SWARM", 58, 46, 108, 16, 9, C.muted)
+    local navArea = make("ScrollingFrame", { Name = "Navigation", BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0,
+        Position = UDim2.fromOffset(10, 94), Size = UDim2.new(1, -20, 1, -188), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, self.sidebar)
+    make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, navArea)
+    for index, info in ipairs(pages) do
+        local node = buttonNode(navArea, "Nav_" .. index, info[1])
+        node.LayoutOrder, node.Size, node.TextSize = index, UDim2.new(1, 0, 0, 40), 12
+        node.TextXAlignment = Enum.TextXAlignment.Left
+        make("UIPadding", { PaddingLeft = UDim.new(0, 14) }, node)
+        node.Activated:Connect(function() self:show(info[1]) end)
+        node.MouseEnter:Connect(function()
+            if self.tab ~= info[1] then self:animate(node, { BackgroundColor3 = C.raised }) end
+            if self.width and self.width < 720 then
+                self.navTooltip.Text = info[1]; self.navTooltip.Visible = true
+                self.navTooltip.Position = UDim2.fromOffset(70, math.clamp(node.AbsolutePosition.Y - self.frame.AbsolutePosition.Y + 4, 8, self.height - 36))
+            end
+        end)
+        node.MouseLeave:Connect(function() self.navTooltip.Visible = false; if self.tab ~= info[1] then self:animate(node, { BackgroundColor3 = C.rail }) end end)
+        self.nav[info[1]], self.navNumbers[info[1]] = node, info[2]
+    end
+    self.accountName = placeText(self.sidebar, runtime.player.Name or "Local account", 16, 0, 144, 20, 11, C.text)
+    self.accountName.Position = UDim2.new(0, 16, 1, -76); self.accountName.TextTruncate = Enum.TextTruncate.AtEnd
+    self.sideRole = placeText(self.sidebar, "", 16, 0, 144, 18, 10, C.green); self.sideRole.Position = UDim2.new(0, 16, 1, -53)
+    self.sideVersion = placeText(self.sidebar, Core.Version, 16, 0, 144, 18, 10, C.muted); self.sideVersion.Position = UDim2.new(0, 16, 1, -31)
+    local titleDrag = make("Frame", { Name = "WindowDrag", Size = UDim2.new(1, -54, 0, 78), Position = UDim2.fromOffset(178, 0), BackgroundTransparency = 1, Active = true }, self.frame)
+    self.titleDrag = titleDrag
+    self:dragWindow(titleDrag, self.frame)
+    self.pageTitle = text(self.frame, "Overview", 23); self.pageTitle.Font = Enum.Font.GothamBold
+    self.pageHint = text(self.frame, "", 11, C.muted)
+    self.headerState = text(self.frame, "READY", 10, C.green)
+    self.headerState.Position = UDim2.new(1, -154, 0, 26); self.headerState.Size = UDim2.fromOffset(91, 24)
+    self.headerState.TextXAlignment = Enum.TextXAlignment.Center; self.headerState.BackgroundTransparency = 0; self.headerState.BackgroundColor3 = C.raised; corner(self.headerState, 12)
+    self.hide = buttonNode(self.frame, "HideMenu", "-")
+    self.hide.Position = UDim2.new(1, -50, 0, 24); self.hide.Size = UDim2.fromOffset(28, 28)
+    self.hide.Activated:Connect(function() self:setVisible(false) end)
+    self.navTooltip = text(self.frame, "", 11)
+    self.navTooltip.Name = "NavigationTooltip"; self.navTooltip.Size = UDim2.fromOffset(142, 30)
+    self.navTooltip.BackgroundTransparency = 0; self.navTooltip.BackgroundColor3 = C.raised
+    self.navTooltip.TextXAlignment = Enum.TextXAlignment.Center; self.navTooltip.Visible = false; self.navTooltip.ZIndex = 10
+    corner(self.navTooltip, 7); stroke(self.navTooltip)
+    self.searchWrap = make("Frame", { Name = "PageSearch", BackgroundColor3 = C.rail, BorderSizePixel = 0 }, self.frame)
+    corner(self.searchWrap, 8); stroke(self.searchWrap)
+    self.search = make("TextBox", { Name = "SearchSettings", BackgroundTransparency = 1, Text = "", PlaceholderText = "Search this page...   Ctrl+F",
+        PlaceholderColor3 = C.muted, TextColor3 = C.text, TextSize = 12, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left,
+        ClearTextOnFocus = false, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -54, 1, 0) }, self.searchWrap)
+    self.clearSearch = buttonNode(self.searchWrap, "ClearSearch", "x")
+    self.clearSearch.Position = UDim2.new(1, -33, 0, 6); self.clearSearch.Size = UDim2.fromOffset(25, 24); self.clearSearch.Visible = false
+    self.clearSearch.Activated:Connect(function() self.search.Text = "" end)
+    self.content = make("ScrollingFrame", { Name = "Content", BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+        ScrollBarImageColor3 = C.accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y }, self.frame)
+    self.search:GetPropertyChangedSignal("Text"):Connect(function() self:finishSlider(false); self:closeDropdowns(); self:filter(self.search.Text) end)
+    self.bottomLine = make("Frame", { BackgroundColor3 = C.line, BorderSizePixel = 0 }, self.frame)
+    self.footer = text(self.frame, "Right Shift to hide the menu", 10, C.muted)
+    self.start = buttonNode(self.frame, "StartStop", "Start MirageHop")
+    self.start.Font = Enum.Font.GothamBold
+    self.start.Activated:Connect(function()
+        self:finishSlider(true); self:closeDropdowns(); self:closeModal()
+        if controller.running then controller:stop() else controller:start() end
         self:refresh()
     end)
+    self.reopen = buttonNode(self.gui, "ReopenMenu", "M")
+    self.reopen.Position = UDim2.new(0, 16, 1, -62); self.reopen.Size = UDim2.fromOffset(44, 44)
+    self.reopen.TextColor3 = C.accent; self.reopen.TextSize = 20; stroke(self.reopen)
+    self.reopen.Activated:Connect(function() self:setVisible(true) end)
+    self:makeStatsOverlay(); self:makeModal()
+    runtime:connect(runtime.services.UserInputService.InputBegan, function(input, processed)
+        if not self.alive then return end
+        if input.KeyCode == Enum.KeyCode.Escape then
+            if self.modal.Visible then self:closeModal() else self:closeDropdowns(); self.search.Text = "" end
+        end
+        if processed or runtime.services.UserInputService:GetFocusedTextBox() then return end
+        if self.keyboardSlider and self.frame.Visible and not self.modal.Visible and self.keyboardSlider.row.Visible then
+            if self.keyboardSlider.stepKey(input.KeyCode) then return end
+        end
+        if input.KeyCode == Enum.KeyCode.RightShift then self:setVisible(not self.frame.Visible) end
+        if input.KeyCode == Enum.KeyCode.F then
+            local service = runtime.services.UserInputService
+            if service:IsKeyDown(Enum.KeyCode.LeftControl) or service:IsKeyDown(Enum.KeyCode.RightControl) then self:setVisible(true); self.search:CaptureFocus() end
+        end
+    end)
+    runtime:connect(runtime.services.UserInputService.InputChanged, function(input)
+        if not self.alive then return end
+        local drag = self.sliderDrag
+        if drag and ((drag.touch and input == drag.pointer) or (not drag.touch and input.UserInputType == Enum.UserInputType.MouseMovement)) then self:sliderPointer(drag.state, input.Position.X) end
+        local window = self.windowDrag
+        if window and ((window.kind == Enum.UserInputType.Touch and input == window.pointer) or (window.kind == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)) then
+            local delta = input.Position - window.origin
+            local screen = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or viewport
+            local w, h = window.target == self.frame and self.width or 278, window.target == self.frame and self.height or 366
+            window.target.Position = UDim2.fromOffset(math.clamp(window.start.X.Offset + delta.X, 0, math.max(0, screen.X - w)), math.clamp(window.start.Y.Offset + delta.Y, 0, math.max(0, screen.Y - h)))
+        end
+    end)
+    runtime:connect(runtime.services.UserInputService.InputEnded, function(input)
+        if self.sliderDrag and ((self.sliderDrag.touch and input == self.sliderDrag.pointer) or (not self.sliderDrag.touch and input.UserInputType == Enum.UserInputType.MouseButton1)) then self:finishSlider(true) end
+        if self.windowDrag and (input == self.windowDrag.pointer or input.UserInputType == Enum.UserInputType.MouseButton1) then self.windowDrag = nil end
+    end)
+    local camera = workspace.CurrentCamera
+    if camera then runtime:connect(camera:GetPropertyChangedSignal("ViewportSize"), function()
+        if self.alive then self:finishSlider(false); self:layout(); self:show(self.tab) end
+    end) end
+    self:layout(); self:show("Overview")
+    self.controllerListener = function() if self.alive then self:refresh() end end
+    table.insert(controller.listeners, self.controllerListener)
+    task.spawn(function() while self.alive do self:refresh(); task.wait(0.5) end end)
+    return self
 end
 
-function UI:section(title, description)
-    label(self.content, title, 20, colors.text).Font = Enum.Font.GothamBold
-    if description then
-        local hint = label(self.content, description, 12, colors.muted)
-        hint.Size = UDim2.new(1, 0, 0, 43)
+function UI:section(title)
+    local heading = text(self.content, title:upper(), 10, C.muted)
+    heading.Font, heading.Size = Enum.Font.GothamBold, UDim2.new(1, -6, 0, 26)
+    table.insert(self.sections, heading); self.currentSection = heading
+end
+function UI:note(value, height)
+    local node = text(self.content, value, 11, C.muted)
+    node.Size = UDim2.new(1, -10, 0, height or 44)
+    self:addSearch(node, value)
+    return node
+end
+function UI:row(title, height, hint)
+    local frame = panel(self.content, title, height or 64)
+    local heading = placeText(frame, title, 14, hint and 9 or 0, nil, hint and 24 or (height or 64), 12)
+    heading.Size = UDim2.new(1, -170, 0, hint and 24 or (height or 64))
+    if hint then
+        local desc = placeText(frame, hint, 14, 32, nil, 22, 10, C.muted)
+        desc.Size = UDim2.new(1, -160, 0, 22); desc.TextTruncate = Enum.TextTruncate.AtEnd; desc.TextWrapped = false
     end
-end
-
-function UI:note(text)
-    local note = label(self.content, text, 12, colors.muted)
-    note.AutomaticSize = Enum.AutomaticSize.Y
-    note.Size = UDim2.new(1, -8, 0, 30)
-    return note
-end
-
-function UI:row(name, height)
-    local frame = make("Frame", { BackgroundColor3 = colors.card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, height or 45) }, self.content)
-    round(frame, 7)
-    local text = label(frame, name, 12)
-    text.Position = UDim2.fromOffset(12, 0); text.Size = UDim2.new(0.59, -15, 1, 0)
+    self:addSearch(frame, title .. " " .. (hint or ""))
     return frame
 end
 
-function UI:toggle(name, key)
-    local frame = self:row(name)
-    local function caption() return self.runtime.config[key] and "ON" or "OFF" end
-    local button = make("TextButton", { Size = UDim2.fromOffset(65, 27), Position = UDim2.new(1, -77, 0.5, -13),
-        BorderSizePixel = 0, BackgroundColor3 = colors.input, Text = caption(), TextColor3 = colors.accent, Font = Enum.Font.GothamBold, TextSize = 11 }, frame)
-    round(button, 6)
-    -- Connections owned by each page are destroyed with the page's widgets.
-    button.MouseButton1Click:Connect(function()
-        self:change(key, not self.runtime.config[key]); button.Text = caption()
+function UI:toggle(title, key, hint, customName, read, write)
+    local frame = self:row(title, 64, hint)
+    local node = buttonNode(frame, customName or ("Toggle_" .. key), "")
+    node.Position = UDim2.new(1, -62, 0, 19); node.Size = UDim2.fromOffset(46, 26)
+    local thumb = make("Frame", { Name = "Thumb", Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(4, 4), BorderSizePixel = 0, BackgroundColor3 = C.muted }, node)
+    corner(thumb, 9)
+    local stateLabel = placeText(frame, "", 0, 0, 64, 24, 10, C.muted)
+    stateLabel.Position = UDim2.new(1, -132, 0, 20); stateLabel.TextXAlignment = Enum.TextXAlignment.Right
+    local state = { key = key, widget = node, row = frame }
+    state.refresh = function()
+        local enabled
+        if read then enabled = read() else enabled = self.runtime.config[key] end
+        local locked = self:locked(key)
+        node.Selectable = not locked
+        stateLabel.Text = locked and "Locked" or enabled and "On" or "Off"
+        stateLabel.TextColor3 = locked and C.muted or enabled and C.accent or C.muted
+        self:animate(node, { BackgroundColor3 = enabled and C.selected or C.raised })
+        self:animate(thumb, { Position = UDim2.fromOffset(enabled and 24 or 4, 4), BackgroundColor3 = locked and C.muted or enabled and C.accent or C.muted })
+    end
+    node.Activated:Connect(function()
+        if self:locked(key) then self:notify("Stop farming to edit these settings", "info"); return end
+        local enabled
+        if read then enabled = read() else enabled = self.runtime.config[key] end
+        if write then write(not enabled) else self:change(key, not enabled) end
+        self:refresh()
     end)
+    table.insert(self.controls, state); state.refresh()
+    return state
+end
+
+function UI:sliderLimits(state)
+    return state.key == "maxLevel" and self.runtime.config.minLevel or state.range[1], state.range[2]
+end
+function UI:sliderValue(state, value)
+    local low, high = self:sliderLimits(state)
+    return math.clamp(low + math.floor((value - low) / state.range[3] + 0.5) * state.range[3], low, high)
+end
+function UI:sliderPointer(state, x)
+    local width = state.track.AbsoluteSize.X
+    if width <= 0 then return end
+    local low, high = self:sliderLimits(state)
+    state.preview = self:sliderValue(state, low + math.clamp((x - state.track.AbsolutePosition.X) / width, 0, 1) * (high - low))
+    state.refresh()
+end
+function UI:finishSlider(commit)
+    local drag = self.sliderDrag
+    if not drag then return end
+    self.sliderDrag = nil
+    local state, value = drag.state, drag.state.preview
+    state.preview = nil
+    self.content.ScrollingEnabled = drag.wasScrolling
+    if commit and finite(value) and not self:locked(state.key) then self:change(state.key, value) end
+    state.refresh()
+end
+
+function UI:slider(title, key, hint)
+    local range = UI.SliderRanges[key]
+    local frame = self:row(title, 94)
+    frame:FindFirstChildOfClass("TextLabel").Position = UDim2.fromOffset(14, 9)
+    frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(1, -126, 0, 25)
+    local unit = placeText(frame, hint or range[4], 14, 34, nil, 16, 10, C.muted)
+    unit.Size = UDim2.new(1, -120, 0, 16); unit.TextWrapped = false; unit.TextTruncate = Enum.TextTruncate.AtEnd
+    self.searchables[#self.searchables].title = (title .. " " .. (hint or "") .. " " .. range[4]):lower()
+    local box = make("TextBox", { Name = "Value_" .. key, Size = UDim2.fromOffset(76, 28), Position = UDim2.new(1, -92, 0, 12),
+        BackgroundColor3 = C.raised, BorderSizePixel = 0, Text = "", TextColor3 = C.accent, Font = Enum.Font.GothamMedium, TextSize = 12, ClearTextOnFocus = false }, frame)
+    corner(box, 7)
+    local track = buttonNode(frame, "Slider_" .. key, "")
+    track.Position = UDim2.fromOffset(18, 54); track.Size = UDim2.new(1, -36, 0, 30); track.BackgroundTransparency = 1
+    local rail = make("Frame", { BackgroundColor3 = C.raised, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 13), Size = UDim2.new(1, 0, 0, 4) }, track); corner(rail, 2)
+    local fill = make("Frame", { BackgroundColor3 = C.accent, BorderSizePixel = 0, Size = UDim2.new(0, 0, 1, 0) }, rail); corner(fill, 2)
+    local knob = make("Frame", { Name = "Knob", BackgroundColor3 = C.accent, BorderSizePixel = 0, Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(-7, 8) }, track); corner(knob, 7)
+    local state = { key = key, range = range, row = frame, widget = track, track = track, box = box, fill = fill, knob = knob }
+    state.refresh = function()
+        local value = state.preview or self.runtime.config[key]
+        local low, high = self:sliderLimits(state)
+        local fraction = high == low and 1 or math.clamp((value - low) / (high - low), 0, 1)
+        local locked = self:locked(key)
+        track.Selectable, box.TextEditable = not locked, not locked
+        fill.BackgroundColor3, knob.BackgroundColor3, box.TextColor3 = locked and C.muted or C.accent, locked and C.muted or C.accent, locked and C.muted or C.accent
+        fill.Size = UDim2.new(fraction, 0, 1, 0); knob.Position = UDim2.new(fraction, -7, 0, 8)
+        if self.runtime.services.UserInputService:GetFocusedTextBox() ~= box then box.Text = tostring(math.floor(value * (range[5] or 1) * 100 + 0.5) / 100) end
+        unit.Text = locked and "Locked while farming" or (hint or (tostring(low * (range[5] or 1)) .. " - " .. tostring(high * (range[5] or 1)) .. " " .. range[4]))
+    end
+    track.InputBegan:Connect(function(input)
+        if self:locked(key) then self:notify("Stop farming to edit these settings", "info"); return end
+        local mouse, touch = input.UserInputType == Enum.UserInputType.MouseButton1, input.UserInputType == Enum.UserInputType.Touch
+        if mouse or touch then
+            self:finishSlider(false)
+            self.keyboardSlider = state
+            self.sliderDrag = { state = state, pointer = input, touch = touch, wasScrolling = self.content.ScrollingEnabled }
+            self.content.ScrollingEnabled = false; self:sliderPointer(state, input.Position.X)
+        end
+    end)
+    state.stepKey = function(keyCode)
+        if self:locked(key) then return false end
+        if keyCode == Enum.KeyCode.Left or keyCode == Enum.KeyCode.DPadLeft or keyCode == Enum.KeyCode.Right or keyCode == Enum.KeyCode.DPadRight or keyCode == Enum.KeyCode.Home or keyCode == Enum.KeyCode.End then
+            local low, high = self:sliderLimits(state)
+            local delta = (keyCode == Enum.KeyCode.Left or keyCode == Enum.KeyCode.DPadLeft) and -range[3] or range[3]
+            local value = keyCode == Enum.KeyCode.Home and low or keyCode == Enum.KeyCode.End and high or self.runtime.config[key] + delta
+            self:change(key, self:sliderValue(state, value))
+            return true
+        end
+        return false
+    end
+    track.SelectionGained:Connect(function() self.keyboardSlider = state end)
+    track.SelectionLost:Connect(function() if self.keyboardSlider == state then self.keyboardSlider = nil end end)
+    box.FocusLost:Connect(function()
+        local value = tonumber(box.Text)
+        if not finite(value) then self:notify("Enter a number in the slider's range", "info")
+        else self:change(key, self:sliderValue(state, value / (range[5] or 1))) end
+        box.Text = tostring(math.floor(self.runtime.config[key] * (range[5] or 1) * 100 + 0.5) / 100)
+    end)
+    table.insert(self.controls, state); state.refresh()
+    return state
+end
+
+function UI:input(title, key, hint)
+    local frame = self:row(title, 82)
+    frame:FindFirstChildOfClass("TextLabel").Position = UDim2.fromOffset(14, 5)
+    frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(1, -28, 0, 26)
+    local box = make("TextBox", { Name = "Input_" .. key, BackgroundColor3 = C.raised, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(14, 37), Size = UDim2.new(1, -28, 0, 30), Text = tostring(self.runtime.config[key]),
+        PlaceholderText = hint or "", PlaceholderColor3 = C.muted, TextColor3 = C.text, Font = Enum.Font.Gotham,
+        TextSize = 12, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left }, frame)
+    corner(box, 7); make("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9) }, box)
+    box.FocusLost:Connect(function()
+        local value = box.Text
+        if key == "relay" and not value:match("^https?://[%w%._:%-/]+$") then self:notify("Enter an HTTP or HTTPS service address", "info")
+        else self:change(key, value) end
+        box.Text = tostring(self.runtime.config[key])
+    end)
+    table.insert(self.controls, { key = key, row = frame, widget = box, refresh = function() box.TextEditable = not self:locked(key); box.TextColor3 = self:locked(key) and C.muted or C.text end })
+    return box
 end
 
 function UI:closeDropdowns(except)
-    for _, dropdown in ipairs(self.dropdowns) do if dropdown ~= except then dropdown.setOpen(false) end end
+    for _, state in ipairs(self.dropdowns) do if state ~= except then state.setOpen(false) end end
 end
 
-function UI:dropdown(name, key, values, multiple, maximum)
-    local frame = self:row(name)
-    local button = make("TextButton", { Size = UDim2.new(0.4, -12, 0, 29), Position = UDim2.new(0.6, 0, 0.5, -14),
-        BackgroundColor3 = colors.input, BorderSizePixel = 0, TextColor3 = colors.accent, Font = Enum.Font.GothamMedium,
-        TextSize = 12, Text = "", TextTruncate = Enum.TextTruncate.AtEnd }, frame)
-    round(button, 6)
-    -- Keep the header fixed while the options expand underneath it.
-    button.Position = UDim2.new(0.6, 0, 0, 8)
-    frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(0.59, -15, 0, 45)
-    local search = make("TextBox", { Position = UDim2.fromOffset(10, 48), Size = UDim2.new(1, -20, 0, 28),
-        BackgroundColor3 = colors.input, TextColor3 = colors.text, PlaceholderColor3 = colors.muted,
-        PlaceholderText = "Search options...", Text = "", TextSize = 12, Font = Enum.Font.Gotham,
-        BorderSizePixel = 0, ClearTextOnFocus = false, Visible = false }, frame)
-    round(search, 6)
-    local list = make("ScrollingFrame", { Position = UDim2.fromOffset(10, 82), Size = UDim2.new(1, -20, 0, 150),
-        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = colors.accent,
-        AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = false }, frame)
-    local state = { key = key, button = button, search = search, list = list, frame = frame, open = false, options = {} }
-    table.insert(self.dropdowns, state)
+function UI:dropdown(title, key, values, multiple, maximum)
+    local frame = self:row(title, 64)
+    local button = buttonNode(frame, "Dropdown_" .. key, "")
+    button.Position = UDim2.new(0.52, 0, 0, 16); button.Size = UDim2.new(0.48, -14, 0, 32); button.TextColor3 = C.accent
+    button.TextTruncate = Enum.TextTruncate.AtEnd
+    frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(0.5, -20, 0, 64)
+    local search = make("TextBox", { Name = "Search_" .. key, BackgroundColor3 = C.raised, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(14, 68), Size = UDim2.new(1, -28, 0, 30), Text = "", PlaceholderText = "Search options...",
+        PlaceholderColor3 = C.muted, TextColor3 = C.text, Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false, Visible = false }, frame)
+    corner(search, 7)
+    local list = make("ScrollingFrame", { Name = "Options_" .. key, Position = UDim2.fromOffset(14, 106), Size = UDim2.new(1, -28, 0, 160),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.accent,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false }, frame)
+    local state = { key = key, button = button, widget = button, frame = frame, row = frame, search = search, list = list, open = false, options = {} }
     local function caption()
         local selected = self.runtime.config[key]
-        local text = tostring(selected)
-        if multiple then
-            text = #selected == 0 and (key == "planterTypes" and "None" or "All") or (#selected == 1 and selected[1] or (#selected .. " selected"))
-        end
-        button.Text = text .. (state.open and "  ^" or "  v")
+        local value = multiple and (#selected == 0 and (key == "planterTypes" and "None" or "All") or (#selected == 1 and selected[1] or (#selected .. " selected"))) or tostring(selected)
+        button.Text = value .. (state.open and "  -" or "  +")
+        button.TextColor3 = self:locked(key) and C.muted or C.accent
+        button.Selectable = not self:locked(key)
     end
     local function populate()
         list:ClearAllChildren(); state.options = {}
-        make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, list)
-        local filter = search.Text:lower()
-        local choices = {}
-        if multiple then table.insert(choices, { label = key == "planterTypes" and "Clear selection" or "All (no filter)", clear = true }) end
-        for _, value in ipairs(values) do if filter == "" or value:lower():find(filter, 1, true) then table.insert(choices, { label = value, value = value }) end end
+        make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+        local choices, filter = {}, search.Text:lower()
+        if multiple then table.insert(choices, { title = key == "planterTypes" and "Clear selection" or "All fields / types", clear = true }) end
+        for _, value in ipairs(values) do if filter == "" or value:lower():find(filter, 1, true) then table.insert(choices, { title = value, value = value }) end end
         for index, option in ipairs(choices) do
-            local selected = multiple and (option.clear and #self.runtime.config[key] == 0 or table.find(self.runtime.config[key], option.value)) or self.runtime.config[key] == option.value
-            local item = make("TextButton", { LayoutOrder = index, Size = UDim2.new(1, -5, 0, 28),
-                BackgroundColor3 = selected and colors.input or colors.panel, BorderSizePixel = 0,
-                Text = (multiple and (selected and "[x]  " or "[ ]  ") or "") .. option.label,
-                TextColor3 = selected and colors.accent or colors.text, Font = Enum.Font.Gotham, TextSize = 12 }, list)
-            round(item, 5); state.options[option.value or "__all"] = item
-            item.MouseButton1Click:Connect(function()
+            local selected
+            if multiple then selected = option.clear and #self.runtime.config[key] == 0 or table.find(self.runtime.config[key], option.value) ~= nil
+            else selected = self.runtime.config[key] == option.value end
+            local item = buttonNode(list, "Option_" .. (option.value or "all"), (multiple and (selected and "[x]  " or "[ ]  ") or "") .. option.title)
+            item.LayoutOrder, item.Size, item.BackgroundColor3, item.TextColor3 = index, UDim2.new(1, -4, 0, 32), selected and C.selected or C.raised, selected and C.accent or C.text
+            item.Activated:Connect(function()
                 if multiple then
                     local updated = Core.copy(self.runtime.config[key])
                     local existing = table.find(updated, option.value)
                     if option.clear then updated = {}
                     elseif existing then table.remove(updated, existing)
-                    elseif maximum and #updated >= maximum then self.footer.Text = "Select up to " .. maximum .. " options"; return
+                    elseif maximum and #updated >= maximum then self:notify("Select up to " .. maximum .. " planters", "info"); return
                     else table.insert(updated, option.value) end
                     if self:change(key, updated) then populate(); caption() end
                 elseif self:change(key, option.value) then state.setOpen(false) end
             end)
+            state.options[option.value or "__all"] = item
         end
-        local height = math.min(150, math.max(31, #choices * 31))
-        list.Size = UDim2.new(1, -20, 0, height)
-        if state.open then frame.Size = UDim2.new(1, 0, 0, height + 90) end
+        if #choices == 0 then local empty = text(list, "No matching options", 12, C.muted); empty.Size = UDim2.new(1, 0, 0, 32) end
+        local height = math.min(160, math.max(32, #choices * 36))
+        list.Size = UDim2.new(1, -28, 0, height)
+        if state.open then frame.Size = UDim2.new(1, -6, 0, height + 120) end
     end
     function state.setOpen(open)
-        state.open = open
-        search.Visible, list.Visible = open, open
-        if open then populate() else frame.Size = UDim2.new(1, 0, 0, 45) end
+        state.open = open; search.Visible, list.Visible = open, open
+        if open then populate() else frame.Size = UDim2.new(1, -6, 0, 64) end
         caption()
     end
-    button.MouseButton1Click:Connect(function()
-        if self.controller.running then self.footer.Text = "Stop MirageHop before changing settings"; return end
-        self:closeDropdowns(state)
-        state.setOpen(not state.open)
+    button.Activated:Connect(function()
+        if self:locked(key) then self:notify("Stop farming to edit these settings", "info"); return end
+        self:finishSlider(true); self:closeDropdowns(state); state.setOpen(not state.open)
     end)
     search:GetPropertyChangedSignal("Text"):Connect(populate)
-    caption()
+    state.refresh = function() if self:locked(key) and state.open then state.setOpen(false) end; caption() end
+    table.insert(self.dropdowns, state); table.insert(self.controls, state); caption()
     return state
 end
-
-function UI:choice(name, key, values)
-    return self:dropdown(name, key, values, false)
-end
-
+function UI:choice(title, key, values) return self:dropdown(title, key, values, false) end
 function UI:options(key)
     local world = self.controller.world
-    if world and type(world.options) == "function" then
-        local ok, values = pcall(world.options, world, key)
-        if ok and type(values) == "table" then return values end
-    end
-    local result = Core.copy(key == "fields" and Core.FieldNames or key == "sproutTypes" and Core.SproutTypes or Core.PlanterTypes)
-    for _, value in ipairs(self.runtime.config[key] or {}) do if not table.find(result, value) then table.insert(result, value) end end
-    table.sort(result)
-    return result
+    if world and type(world.options) == "function" then local ok, value = pcall(world.options, world, key); if ok and type(value) == "table" then return value end end
+    local values = Core.copy(key == "fields" and Core.FieldNames or key == "sproutTypes" and Core.SproutTypes or Core.PlanterTypes)
+    for _, value in ipairs(self.runtime.config[key] or {}) do if not table.find(values, value) then table.insert(values, value) end end
+    table.sort(values); return values
 end
+function UI:listInput(title, key) return self:dropdown(title, key, self:options(key), true, key == "planterTypes" and 3 or nil) end
 
-function UI:input(name, key, numeric)
-    local frame = self:row(name)
-    local input = make("TextBox", { Size = UDim2.new(0.4, -12, 0, 29), Position = UDim2.new(0.6, 0, 0.5, -14),
-        BackgroundColor3 = colors.input, BorderSizePixel = 0, TextColor3 = colors.text, Font = Enum.Font.Gotham,
-        TextSize = 12, ClearTextOnFocus = false, Text = tostring(self.runtime.config[key]) }, frame)
-    round(input, 6)
-    input.FocusLost:Connect(function()
-        local value = input.Text
-        if numeric then value = tonumber(input.Text) end
-        if value ~= nil then self:change(key, value) end
-        input.Text = tostring(self.runtime.config[key])
-    end)
-end
-
-function UI:listInput(name, key)
-    return self:dropdown(name, key, self:options(key), true, key == "planterTypes" and 3 or nil)
-end
-
-function UI:targetToggle(kind)
-    local frame = self:row("Hunt " .. (kind == "Vicious" and "Vicious Bees" or kind == "Sprout" and "Sprouts" or "Windy Bee"))
-    local button = make("TextButton", { Size = UDim2.fromOffset(65, 27), Position = UDim2.new(1, -77, 0, 9),
-        BackgroundColor3 = colors.input, BorderSizePixel = 0, TextColor3 = colors.accent, Font = Enum.Font.GothamBold,
-        TextSize = 11, Text = self.runtime.config.enabledKinds[kind] and "ON" or "OFF", Name = "Target_" .. kind }, frame)
-    round(button, 6)
-    button.MouseButton1Click:Connect(function()
-        local enabled = Core.copy(self.runtime.config.enabledKinds)
-        enabled[kind] = not enabled[kind]
-        self:change("enabledKinds", enabled)
-        button.Text = self.runtime.config.enabledKinds[kind] and "ON" or "OFF"
-        if self.priorityLabels and self.priorityLabels[kind] then
-            self.priorityLabels[kind].TextColor3 = self.runtime.config.enabledKinds[kind] and colors.text or colors.muted
-        end
-    end)
+function UI:button(title, callback, options)
+    options = options or {}
+    local node = buttonNode(self.content, options.name or title, title)
+    node.Size = UDim2.new(1, -6, 0, 40)
+    self:addSearch(node, title)
+    return self:wire(node, callback, options)
 end
 
 function UI:priorityEditor()
-    self.priorityLabels = {}
-    local frame = self:row("Target priority (top first)", 144)
-    frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(1, -20, 0, 30)
+    local frame = self:row("Target priority", 152)
+    frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(1, -20, 0, 34)
     for index, kind in ipairs(self.runtime.config.priority) do
-        local text = label(frame, index .. ". " .. kind, 12, self.runtime.config.enabledKinds[kind] and colors.text or colors.muted)
-        text.Position = UDim2.fromOffset(12, 31 + (index - 1) * 35); text.Size = UDim2.new(1, -100, 0, 28)
-        self.priorityLabels[kind] = text
-        for _, direction in ipairs({ -1, 1 }) do
-            local step = direction
-            local button = make("TextButton", { Name = "Priority_" .. kind .. (step == -1 and "_up" or "_down"),
-                Text = step == -1 and "↑" or "↓", BackgroundColor3 = colors.input, BorderSizePixel = 0,
-                TextColor3 = colors.accent, Font = Enum.Font.GothamBold, TextSize = 15,
-                Position = UDim2.new(1, step == -1 and -80 or -43, 0, 31 + (index - 1) * 35), Size = UDim2.fromOffset(30, 28) }, frame)
-            round(button, 5)
-            button.MouseButton1Click:Connect(function()
+        local value = placeText(frame, string.format("%02d   %s", index, kind), 14, 37 + (index - 1) * 35, nil, 28, 12)
+        value.Size = UDim2.new(1, -104, 0, 28)
+        value.TextColor3 = self.runtime.config.enabledKinds[kind] and C.text or C.muted
+        for _, step in ipairs({ -1, 1 }) do
+            local node = buttonNode(frame, "Priority_" .. kind .. (step < 0 and "_up" or "_down"), step < 0 and "^" or "v")
+            node.Position = UDim2.new(1, step < 0 and -84 or -46, 0, 37 + (index - 1) * 35); node.Size = UDim2.fromOffset(30, 28)
+            self:wire(node, function()
                 local nextIndex = index + step
                 if nextIndex < 1 or nextIndex > #self.runtime.config.priority then return end
-                local order = Core.copy(self.runtime.config.priority)
-                order[index], order[nextIndex] = order[nextIndex], order[index]
-                if self:change("priority", order) then self:show(self.tab) end
-            end)
+                local updated = Core.copy(self.runtime.config.priority)
+                updated[index], updated[nextIndex] = updated[nextIndex], updated[index]
+                if self:change("priority", updated) then self:show("Hunting") end
+            end, { key = "priority", disabled = function() if index + step < 1 or index + step > #self.runtime.config.priority then return "Already at the end of the priority list" end end })
         end
     end
 end
 
-function UI:button(text, callback)
-    local button = make("TextButton", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = colors.input,
-        BorderSizePixel = 0, TextColor3 = colors.accent, Text = text, Font = Enum.Font.GothamMedium, TextSize = 12 }, self.content)
-    round(button, 7)
-    button.MouseButton1Click:Connect(callback)
-    return button
+function UI:makeModal()
+    self.modal = make("Frame", { Name = "ResetConfirmation", Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = C.bg, BackgroundTransparency = 0.15,
+        BorderSizePixel = 0, Visible = false, ZIndex = 20, Active = true }, self.gui)
+    local card = panel(self.modal, "ConfirmCard", 202)
+    card.Size = UDim2.new(0, 280, 0, 202); card.Position = UDim2.new(0.5, -140, 0.5, -101); card.ZIndex = 21
+    local title = placeText(card, "Reset this session?", 18, 18, 244, 30, 18); title.Font = Enum.Font.GothamBold
+    placeText(card, "Session counters return to zero.\nYour saved all-time totals stay.", 18, 58, 244, 60, 12, C.muted)
+    self.cancelReset = buttonNode(card, "CancelReset", "Keep session")
+    self.cancelReset.Position = UDim2.fromOffset(18, 144); self.cancelReset.Size = UDim2.fromOffset(116, 36)
+    self.confirmReset = buttonNode(card, "ConfirmReset", "Reset session")
+    self.confirmReset.Position = UDim2.fromOffset(144, 144); self.confirmReset.Size = UDim2.fromOffset(118, 36)
+    self.confirmReset.TextColor3 = C.red
+    self.cancelReset.Activated:Connect(function() self:closeModal() end)
+    self.confirmReset.Activated:Connect(function()
+        if self.controller.running then self:closeModal(); self:notify("Stop farming before resetting", "info"); return end
+        local ok = self.runtime:resetSession()
+        self:closeModal(); self:notify(ok and "Session reset. All-time totals kept." or "Session reset; file save unavailable", ok and nil or "info"); self:refresh()
+    end)
+end
+function UI:closeModal() if self.modal then self.modal.Visible = false end end
+function UI:resetCounters()
+    if self.controller.running then self:notify("Stop farming before resetting", "info"); return end
+    self:finishSlider(true); self:closeDropdowns(); self.modal.Visible = true
+end
+
+function UI:makeStatsOverlay()
+    self.statsFrame = panel(self.gui, "StatsOverlay", 366)
+    self.statsFrame.Size = UDim2.fromOffset(278, 366); self.statsFrame.Position = UDim2.fromOffset(18, 60)
+    local handle = make("Frame", { Name = "HudDrag", BackgroundTransparency = 1, Active = true, Size = UDim2.new(1, 0, 0, 42) }, self.statsFrame)
+    self:dragWindow(handle, self.statsFrame)
+    local brand = placeText(handle, "miragehop", 16, 9, 170, 25, 16, C.accent); brand.Font = Enum.Font.GothamBold
+    placeText(handle, "LIVE", 220, 12, 42, 20, 10, C.green)
+    self.hudStatus = placeText(self.statsFrame, "", 16, 45, 246, 40, 11, C.muted)
+    placeText(self.statsFrame, "SESSION STINGERS", 16, 95, 140, 16, 9, C.muted)
+    self.hudStingers = placeText(self.statsFrame, "0", 16, 114, 140, 38, 30, C.text); self.hudStingers.Font = Enum.Font.GothamBold
+    self.hudRate = placeText(self.statsFrame, "Warming up", 158, 120, 104, 30, 11, C.accent); self.hudRate.TextXAlignment = Enum.TextXAlignment.Right
+    self.hudStats = placeText(self.statsFrame, "", 16, 165, 246, 134, 11, C.muted); self.hudStats.TextYAlignment = Enum.TextYAlignment.Top
+    local open = buttonNode(self.statsFrame, "HudOpenMenu", "Open menu")
+    open.Position = UDim2.fromOffset(16, 316); open.Size = UDim2.fromOffset(118, 34)
+    open.Activated:Connect(function() self:setVisible(true) end)
+    self.hudReset = buttonNode(self.statsFrame, "HudResetSession", "Reset session")
+    self.hudReset.Position = UDim2.fromOffset(144, 316); self.hudReset.Size = UDim2.fromOffset(118, 34)
+    self.hudReset.Activated:Connect(function() self:resetCounters() end)
+end
+
+function UI:dashboard()
+    local grid = make("Frame", { Name = "Metrics", BackgroundTransparency = 1, Size = UDim2.new(1, -6, 0, self.narrow and 194 or 92) }, self.content)
+    self:addSearch(grid, "session stingers rate kills scouts stats")
+    self.metrics = {}
+    for index, info in ipairs({ { "sessionStingers", "Session stingers", C.accent }, { "rate", "Stingers / hour", C.green }, { "sessionKills", "Observed kills", C.text }, { "scouts", "Scouts online", C.text } }) do
+        local columns = self.narrow and 2 or 4
+        local col, row = (index - 1) % columns, math.floor((index - 1) / columns)
+        local card = panel(grid, "Metric_" .. info[1], 92)
+        card.Size = UDim2.new(1 / columns, -7, 0, 92); card.Position = UDim2.new(col / columns, col * 2, 0, row * 102)
+        placeText(card, info[2], 12, 12, nil, 18, 10, C.muted)
+        local value = placeText(card, "0", 12, 37, nil, 36, 27, info[3]); value.Font = Enum.Font.GothamBold
+        self.metrics[info[1]] = value
+    end
+    local activity = panel(self.content, "LiveActivity", 98); self:addSearch(activity, "activity status hunting targets")
+    self.liveState = placeText(activity, "Ready", 14, 10, nil, 24, 13, C.green); self.liveState.Font = Enum.Font.GothamMedium
+    self.liveStatus = placeText(activity, "", 14, 36, nil, 26, 11, C.text)
+    self.liveHunts = placeText(activity, "", 14, 67, nil, 18, 10, C.muted)
+    local totals = panel(self.content, "TrackedTotals", 142); self:addSearch(totals, "total stingers balance all time session time stats")
+    self.totalValues = {}
+    for index, info in ipairs({ { "heldStingers", "STINGERS HELD" }, { "allTimeStingers", "ALL-TIME GAINED" }, { "sessionTime", "SESSION TIME" }, { "totalTime", "TOTAL ACTIVE TIME" } }) do
+        local col, row = (index - 1) % 2, math.floor((index - 1) / 2)
+        local title = text(totals, info[2], 9, C.muted); title.Position = UDim2.new(col * 0.5, 14, 0, 12 + row * 63); title.Size = UDim2.new(0.5, -26, 0, 17)
+        local value = text(totals, "0", 15); value.Position = UDim2.new(col * 0.5, 14, 0, 34 + row * 63); value.Size = UDim2.new(0.5, -26, 0, 24)
+        self.totalValues[info[1]] = value
+    end
+    self:button("Configure hunting targets", function() self:show("Hunting") end, { name = "ConfigureHunts" })
+end
+
+function UI:webhookInput()
+    local frame = self:row("Discord webhook", 88)
+    frame:FindFirstChildOfClass("TextLabel").Position = UDim2.fromOffset(14, 5); frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(1, -28, 0, 26)
+    local box = make("TextBox", { Name = "WebhookInput", Position = UDim2.fromOffset(14, 39), Size = UDim2.new(1, -28, 0, 32), BackgroundColor3 = C.raised,
+        BorderSizePixel = 0, Text = "", PlaceholderText = "Paste URL, then press Enter. It clears after saving.", PlaceholderColor3 = C.muted,
+        TextColor3 = C.text, Font = Enum.Font.Gotham, TextSize = 11, ClearTextOnFocus = false }, frame)
+    corner(box, 7)
+    box.FocusLost:Connect(function()
+        local url = box.Text:match("^%s*(.-)%s*$"); box.Text = ""
+        if url == "" then return end
+        if self:locked("webhookReports") then self:notify("Stop farming before changing the webhook", "info"); return end
+        if not Modules.Notifications.validUrl(url) then self:notify("Use a valid HTTPS Discord webhook URL", "info"); return end
+        local ok = self.runtime:saveWebhook(url)
+        self:notify(ok and "Webhook saved on this PC" or "Could not save webhook", ok and nil or "error"); self:refresh()
+    end)
+    table.insert(self.controls, { key = "webhookReports", widget = box, refresh = function() box.TextEditable = not self:locked("webhookReports") end })
+end
+
+function UI:rewardTable(snapshot)
+    local session = self.runtime.session
+    local wanted = {}
+    for _, item in ipairs(Core.RewardItems) do
+        local gain = snapshot.rewards[item] or 0
+        local total = session.lifetime and session.lifetime.rewards and session.lifetime.rewards[item] or gain
+        if gain > 0 or total > 0 or table.find({ "Stinger", "Ticket", "Glue", "RedExtract", "BlueExtract" }, item) then table.insert(wanted, { item, gain, total }) end
+    end
+    if not self.rewardRows or #wanted ~= #self.rewardRows then
+        self.rewardsCard:ClearAllChildren(); corner(self.rewardsCard, 10); stroke(self.rewardsCard)
+        self.rewardRows = {}
+        for col, value in ipairs({ "ITEM", "SESSION", "ALL-TIME" }) do
+            local heading = text(self.rewardsCard, value, 9, C.muted); heading.Position = UDim2.new(col == 1 and 0 or col == 2 and 0.54 or 0.77, col == 1 and 14 or 0, 0, 8); heading.Size = UDim2.new(col == 1 and 0.52 or 0.23, -10, 0, 24)
+        end
+        for index, item in ipairs(wanted) do
+            local y = 39 + (index - 1) * 32
+            local name = placeText(self.rewardsCard, item[1], 14, y, nil, 26, 11); name.Size = UDim2.new(0.52, -14, 0, 26)
+            local gained = text(self.rewardsCard, "", 12, C.green); gained.Position = UDim2.new(0.54, 0, 0, y); gained.Size = UDim2.new(0.23, -10, 0, 26)
+            local total = text(self.rewardsCard, "", 12, C.muted); total.Position = UDim2.new(0.77, 0, 0, y); total.Size = UDim2.new(0.23, -10, 0, 26)
+            self.rewardRows[index] = { name, gained, total }
+        end
+        self.rewardsCard.Size = UDim2.new(1, -6, 0, 48 + #wanted * 32)
+    end
+    for index, item in ipairs(wanted) do self.rewardRows[index][1].Text = item[1]; self.rewardRows[index][2].Text = "+" .. item[2]; self.rewardRows[index][3].Text = "+" .. item[3] end
 end
 
 function UI:show(tab)
+    if not self.nav[tab] then return end
+    self:finishSlider(false); self:closeDropdowns()
+    self.keyboardSlider = nil
+    self.navTooltip.Visible = false
+    for _, tween in pairs(self.tweens) do pcall(tween.Cancel, tween) end
+    self.tweens = setmetatable({}, { __mode = "k" })
     self.tab = tab
-    self.liveStatus, self.liveStats, self.liveLog, self.liveScouts, self.liveRewards, self.liveWebhook, self.liveVersions = nil, nil, nil, nil, nil, nil, nil
-    self.dropdowns = {}
-    self.content:ClearAllChildren()
-    self.content.CanvasPosition = Vector2.zero
-    make("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 10) }, self.content)
-    make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, self.content)
-    for name, button in pairs(self.nav) do
-        button.BackgroundColor3 = name == tab and colors.input or colors.panel
-        button.TextColor3 = name == tab and colors.accent or colors.muted
-    end
-    if tab == "Overview" then
-        self:section("Your next find, closer.", "A shared search team for Vicious Bees, sprouts, Windy and Mondo.")
-        self.liveStatus = self:note("")
-        self.liveStatus.TextColor3 = colors.green
-        self.liveStatus.Size = UDim2.new(1, -8, 0, 54)
-        self.liveStats = self:note("")
-        self.liveStats.Size = UDim2.new(1, -8, 0, 205)
-        self.liveStats.TextSize = 13
-        self:button("Reset session stats", function() self:resetCounters() end)
-        self:choice("Account role", "role", { "Solo", "Main", "Alt" })
-        self:note("Enabled hunts: " .. Core.kindSummary(self.runtime.config))
-        self:button("Configure hunting targets", function() self:show("Hunting") end)
-        self:note("Alts only scout and report. The main travels, fights and collects. Solo searches and farms on one account.")
+    self.metrics, self.totalValues, self.liveState, self.liveStatus, self.liveHunts = nil, nil, nil, nil, nil
+    self.liveScouts, self.liveWebhook, self.liveVersions, self.liveLog, self.livePickup, self.rewardsCard, self.rewardRows = nil, nil, nil, nil, nil, nil, nil
+    self.buttons, self.controls, self.dropdowns, self.searchables, self.sections, self.currentSection = {}, {}, {}, {}, {}, nil
+    self.content:ClearAllChildren(); self.content.ScrollingEnabled = true
+    self.search.Text = ""
+    make("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, self.content)
+    make("UIPadding", { PaddingBottom = UDim.new(0, 12) }, self.content)
+    for _, info in ipairs(pages) do if info[1] == tab then self.pageTitle.Text, self.pageHint.Text = info[1], info[3] end end
+    for name, node in pairs(self.nav) do node.BackgroundColor3 = name == tab and C.selected or C.rail; node.TextColor3 = name == tab and C.accent or C.muted end
+    if tab == "Overview" then self:dashboard()
     elseif tab == "Hunting" then
-        self:section("Choose your targets", "Enable multiple hunts together. Priority decides the next target; Mondo keeps its hourly window.")
-        for _, kind in ipairs(Core.HuntKinds) do self:targetToggle(kind) end
+        self:section("Enabled hunts")
+        for _, kind in ipairs(Core.HuntKinds) do
+            self:toggle(kind == "Vicious" and "Vicious Bees" or kind == "Sprout" and "Sprouts" or "Windy Bee", "enabledKinds",
+                kind == "Vicious" and "Find, fight and collect stingers" or kind == "Sprout" and "Break sprouts and collect drops" or "Follow Windy between fields", "Target_" .. kind,
+                function() return self.runtime.config.enabledKinds[kind] end,
+                function(value) local updated = Core.copy(self.runtime.config.enabledKinds); updated[kind] = value; self:change("enabledKinds", updated) end)
+        end
         self:priorityEditor()
-        self:toggle("Gifted Vicious only", "giftedOnly")
-        self:input("Minimum Vicious level", "minLevel", true)
-        self:input("Maximum Vicious level", "maxLevel", true)
-        self:listInput("Sprout types", "sproutTypes")
-        self:listInput("Sprout fields", "fields")
-        self:toggle("Hunt Mondo every hour", "mondo")
-        self:input("Mondo search window (minutes)", "mondoMinutes", true)
+        self:section("Vicious filters")
+        self:toggle("Gifted Vicious only", "giftedOnly", "Requires confirmed gifted metadata")
+        self:slider("Minimum Vicious level", "minLevel"); self:slider("Maximum Vicious level", "maxLevel")
+        self:section("Sprout filters")
+        self:listInput("Sprout types", "sproutTypes"); self:listInput("Sprout fields", "fields")
+        self:section("Hourly Mondo")
+        self:toggle("Hunt Mondo every hour", "mondo", "Temporarily takes priority over other hunts")
+        self:slider("Mondo search window", "mondoMinutes")
     elseif tab == "Loot & planters" then
-        self:section("Leave less behind", "Rare items take priority when their identity is available from the game catalog.")
-        self:toggle("Collect rare items first", "rareFirst")
-        self:input("Loot collection time (seconds)", "lootSeconds", true)
-        self:input("Loot radius (studs)", "lootRadius", true)
-        self:toggle("Auto convert full pollen", "autoConvert")
-        self:toggle("Maintain planters before hopping", "planters")
+        self:section("Loot collection")
+        self:toggle("Rare items first", "rareFirst", "Then prioritize distance and reachable expiry")
+        self:slider("Loot collection time", "lootSeconds"); self:slider("Loot radius", "lootRadius")
+        self:toggle("Convert full pollen", "autoConvert", "Return to the hive when conversion is needed")
+        self:section("Reusable planters")
+        self:toggle("Maintain planters", "planters", "Harvest and replant before hopping")
         self:choice("Nectar preset", "nectarPreset", { "Red", "Blue", "White" })
-        self:note("Red: Invigorating / Refreshing / Satisfying\nBlue: Comforting / Motivating / Satisfying\nWhite: Satisfying / Invigorating / Comforting")
-        self:input("Harvest threshold (0.1–1)", "harvestAt", true)
-        self:listInput("Reusable planter types (up to 3)", "planterTypes")
-        self:note("Planter ownership and harvest removal are checked before replanting. Use Diagnostics to check the current game's planter state.")
+        self:slider("Harvest at growth", "harvestAt", "10 - 100% growth")
+        self:listInput("Reusable planter types", "planterTypes")
+        self:note("Ownership and harvest removal are checked before replanting. Consumable planters are not automatically replaced.", 48)
     elseif tab == "Rewards" then
-        self:section("Your rewards", "Counts come from observed inventory increases. Missing inventory data is shown as unavailable.")
-        self.liveRewards = self:note("")
-        self.liveRewards.Font = Enum.Font.Code
-        self.liveRewards.TextYAlignment = Enum.TextYAlignment.Top
-        self:toggle("Discord summary reports", "webhookReports")
-        self:input("Report interval (minutes)", "webhookMinutes", true)
-        self:webhookInput()
-        self.liveWebhook = self:note("")
-        self:note("Reports contain these counters and item gains. Room keys, webhook URLs and account names are excluded. Scouts do not send reports.")
+        self:section("Observed inventory gains")
+        self.rewardsCard = panel(self.content, "RewardTable", 210); self:addSearch(self.rewardsCard, "items inventory stingers tickets glue extracts rewards")
+        self.livePickup = self:note("", 28)
+        self:button("Reset session counters", function() self:resetCounters() end, { name = "ResetSession", key = "reset", danger = true })
+        self:section("Discord reports")
+        self:toggle("Send session summaries", "webhookReports", "Optional. Main and Solo accounts only.")
+        self:slider("Report interval", "webhookMinutes"); self:webhookInput()
+        self.liveWebhook = self:note("", 44)
         self:button("Send current stats to Discord", function()
-            if self.runtime.notifications then task.spawn(function() self.runtime.notifications:send("Manual"); self:refresh() end) end
-        end)
+            task.spawn(function()
+                local ok = self.runtime.notifications:send("Manual")
+                if self.alive then self:notify(ok and "Session report sent" or self.runtime.notifications.status, ok and nil or "info"); self:refresh() end
+            end)
+        end, { name = "SendReport", disabled = function()
+            if not self.runtime.config.webhookReports then return "Enable session summaries first" end
+            if self.runtime.config.role == "Alt" then return "Scouts do not send reports" end
+            if not self.runtime.notifications or not Modules.Notifications.validUrl(self.runtime.secrets and self.runtime.secrets.webhookUrl) then return "Save a Discord webhook first" end
+            if self.runtime.notifications.busy then return "A report is already being sent" end
+        end })
         self:button("Clear saved webhook", function()
-            if self.controller.running then self.footer.Text = "Stop farming before changing the webhook"; return end
-            if self.runtime.saveWebhook then self.runtime:saveWebhook(""); self:change("webhookReports", false); self:refresh() end
-        end)
+            if self.runtime:saveWebhook("") then self:change("webhookReports", false); self:notify("Webhook removed")
+            else self:notify("Could not remove the saved webhook", "error") end
+        end, { name = "ClearWebhook", key = "webhookReports" })
+        self:note("Only counters and item gains are sent. Account names, room keys and webhook URLs stay out of reports.", 44)
     elseif tab == "Accounts" then
-        self:section("One room. A wider search.", "Run the local relay and give each of your accounts the same room key.")
-        self:choice("This account", "role", { "Solo", "Main", "Alt" })
-        self:input("Shared room key", "room")
-        self:input("Relay address", "relay")
-        self:note("Use one Main and any number of fresh Alts. The main's target settings are shared with its scouts automatically. Alts need no combat setup.")
-        self.liveScouts = self:note("")
-        self:note("Default relay: http://127.0.0.1:24819\nStart it on this PC with npm start from the MirageHop folder.")
+        self:section("This account")
+        self:choice("Account role", "role", { "Solo", "Main", "Alt" })
+        self:input("Shared room key", "room", "At least 6 characters, identical on your accounts")
+        self:input("Local service address", "relay", "http://127.0.0.1:24819")
+        self:note("Solo searches and farms on one account. Main handles encounters while fresh Alts scout. Use one Main per room.", 48)
+        self:section("Connected accounts"); self.liveScouts = self:note("", 180)
     elseif tab == "Settings" then
-        self:section("Keep the session moving", "Settings are saved separately for each Roblox account.")
-        self:input("Server scan time (seconds)", "scanSeconds", true)
-        self:input("Delay before hopping (seconds)", "hopSeconds", true)
-        self:input("Travel speed (studs/second)", "moveSpeed", true)
-        self:input("Travel recovery retries", "movementRetries", true)
-        self:input("Encounter timeout (seconds)", "fightSeconds", true)
-        self:toggle("Resume after server hops", "autoResume")
-        self:toggle("Reconnect on disconnect", "reconnect")
-        self:toggle("Low graphics while running", "lowGraphics")
-        self:toggle("Render the 3D world", "render3d")
-        self:toggle("Compact stats overlay", "statsOverlay")
-        self:button("Reset session counters", function() self:resetCounters() end)
+        self:section("Movement and timing")
+        self:slider("Travel speed", "moveSpeed"); self:slider("Travel recovery retries", "movementRetries")
+        self:slider("Server scan time", "scanSeconds"); self:slider("Delay before hopping", "hopSeconds")
+        self:slider("Encounter timeout", "fightSeconds")
+        self:section("Session recovery")
+        self:toggle("Resume after server hops", "autoResume", "Continue this account's saved session")
+        self:toggle("Reconnect on disconnect", "reconnect", "Request a rejoin when a disconnect is reported")
+        self:section("Appearance")
+        self:toggle("Compact stats overlay", "statsOverlay", "Show floating stats when the menu is hidden")
+        self:toggle("Reduced motion", "reducedMotion", "Use instant UI transitions")
+        self:toggle("Low graphics while running", "lowGraphics", "Restore the previous quality after stopping")
+        self:toggle("Render the 3D world", "render3d", "Keep world rendering enabled")
+        self:button("Reset session counters", function() self:resetCounters() end, { name = "ResetSession", key = "reset", danger = true })
     elseif tab == "Diagnostics" then
-        self:section("See what is happening", self.runtime.executor .. " · MirageHop " .. Core.Version)
-        self.liveVersions = self:note("")
+        self:section("Connection and versions"); self.liveVersions = self:note("", 105)
         self:button("Check script and service versions", function()
-            task.spawn(function() if self.runtime.checkVersions then self.runtime:checkVersions(); self:refresh() end end)
-        end)
+            self:notify("Checking versions...")
+            task.spawn(function() local ok, err = self.runtime:checkVersions(); if self.alive then self:notify(ok and self.runtime.versionStatus or tostring(err), ok and nil or "error"); self:refresh() end end)
+        end, { name = "CheckVersions" })
         self:button("Export game and runtime diagnostics", function()
+            self:notify("Preparing diagnostics...")
             task.spawn(function()
                 local ok, report = pcall(self.controller.world.diagnostic, self.controller.world)
-                if not ok then self.footer.Text = "Diagnostic failed: " .. tostring(report); return end
+                if not ok then if self.alive then self:notify("Diagnostic export failed", "error") end; return end
                 local path = self.runtime.folder .. "/diagnostics-" .. tostring(self.runtime.player.UserId) .. ".json"
                 local saved = self.runtime:writeJson(path, report)
-                if type(setclipboard) == "function" then pcall(setclipboard, self.runtime.services.HttpService:JSONEncode(report)) end
-                if self.alive then self.footer.Text = saved and "Diagnostic saved and copied when clipboard is available" or "Diagnostic prepared; file save unavailable" end
+                local copied = false
+                if type(setclipboard) == "function" then copied = pcall(setclipboard, self.runtime.services.HttpService:JSONEncode(report)) end
+                if self.alive then self:notify(saved and (copied and "Diagnostics saved and copied" or "Diagnostics saved") or copied and "Diagnostics copied; file save unavailable" or "Could not save diagnostics", (saved or copied) and "success" or "error") end
             end)
-        end)
-        self:note("The report contains capability checks, target metadata, folder samples and planter compatibility. Room keys are excluded.")
-        self.liveLog = self:note("")
-        self.liveLog.Font = Enum.Font.Code; self.liveLog.TextSize = 11; self.liveLog.TextYAlignment = Enum.TextYAlignment.Top
+        end, { name = "ExportDiagnostics" })
+        self:section("Recent activity"); self.liveLog = self:note("", 220); self.liveLog.Font = Enum.Font.Code; self.liveLog.TextSize = 10; self.liveLog.TextYAlignment = Enum.TextYAlignment.Top
+        self:note("Reports exclude room keys and webhook URLs. Current live game behavior still needs validation.", 44)
     end
+    self.empty = text(self.content, "No matching controls. Try a shorter search.", 12, C.muted); self.empty.Size = UDim2.new(1, -6, 0, 70)
     local order = 0
-    for _, widget in ipairs(self.content:GetChildren()) do if widget:IsA("GuiObject") then order = order + 1; widget.LayoutOrder = order end end
-    self:refresh()
+    for _, node in ipairs(self.content:GetChildren()) do if node:IsA("GuiObject") then order = order + 1; node.LayoutOrder = order end end
+    self:filter(""); self:refresh()
 end
 
 function UI:refresh()
     if not self.alive then return end
-    local controller, session = self.controller, self.runtime.session
-    self.start.Text = controller.running and "STOP MIRAGEHOP" or "START MIRAGEHOP"
-    self.start.BackgroundColor3 = controller.running and colors.red or colors.accent
-    local pending = self.runtime.activeAt and os.clock() - self.runtime.activeAt or 0
-    local snapshot = Stats.snapshot(session, self.runtime.stats, pending)
-    if self.statsFrame then
-        self.statsFrame.Visible = self.runtime.config.statsOverlay
-        self.hudStatus.Text = controller.detail
-        self.hudStats.Text = self:statsText(snapshot)
-        self.hudReset.Text = controller.running and "Stop farming to reset" or "Reset session"
+    local controller, runtime, session = self.controller, self.runtime, self.runtime.session
+    if self.sliderDrag and self:locked(self.sliderDrag.state.key) then self:finishSlider(false) end
+    if controller.running and self.modal.Visible then self:closeModal() end
+    self.start.Text = controller.running and "Stop farming" or "Start MirageHop"
+    self.start.BackgroundColor3, self.start.TextColor3 = controller.running and C.red or C.accent, C.bg
+    self.headerState.Text = controller.running and "RUNNING" or "READY"
+    self.headerState.TextColor3 = controller.running and C.green or C.muted
+    self.sideRole.Text = runtime.config.role
+    self.reopen.Visible = not self.frame.Visible
+    self.statsFrame.Visible = runtime.config.statsOverlay and not self.frame.Visible
+    if not self.noticeUntil or os.clock() > self.noticeUntil then self.footer.Text = controller.running and "Running  /  Stop to edit automation settings" or "Settings saved per account  /  Right Shift to hide"; self.footer.TextColor3 = C.muted end
+    for _, state in ipairs(self.controls) do state.refresh() end
+    for _, entry in ipairs(self.buttons) do
+        entry.disabled = self:locked(entry.options.key) or (entry.options.disabled and entry.options.disabled()) ~= nil
+        entry.node.Selectable, entry.node.TextTransparency = not entry.disabled, entry.disabled and 0.55 or 0
+        entry.node.BackgroundColor3 = entry.hovered and not entry.disabled and C.hover or entry.color()
+        entry.node.TextColor3 = entry.options.danger and C.red or entry.options.primary and C.bg or C.text
     end
-    if self.liveStatus then self.liveStatus.Text = controller.state .. "\n" .. controller.detail end
-    if self.liveStats then
-        self.liveStats.Text = self:statsText(snapshot) .. string.format("\n%d scouts · %d encounters ended", controller.alts, session.encounters)
+    local snapshot = Stats.snapshot(session, runtime.stats, runtime.activeAt and math.max(0, os.clock() - runtime.activeAt) or 0)
+    self.hudStatus.Text = controller.detail
+    self.hudStingers.Text = tostring(snapshot.sessionStingers)
+    self.hudRate.Text = snapshot.perHour and string.format("%.0f / hour", snapshot.perHour) or "Warming up"
+    self.hudStats.Text = table.concat({
+        "Stingers held: " .. (snapshot.heldStingers and tostring(snapshot.heldStingers) or "Unavailable"),
+        "All-time gained: " .. snapshot.allTimeStingers,
+        "Session kills: " .. snapshot.sessionKills .. "  /  All-time: " .. snapshot.allTimeKills,
+        "Session: " .. Stats.duration(snapshot.sessionTime),
+        "Total: " .. Stats.duration(snapshot.totalTime),
+        "Kills require observed target deaths.",
+    }, "\n")
+    self.hudReset.Text = controller.running and "Stop to reset" or "Reset session"
+    self.hudReset.TextTransparency = controller.running and 0.55 or 0
+    if self.metrics then
+        self.metrics.sessionStingers.Text, self.metrics.sessionKills.Text, self.metrics.scouts.Text = tostring(snapshot.sessionStingers), tostring(snapshot.sessionKills), tostring(controller.alts or 0)
+        self.metrics.rate.Text = snapshot.perHour and string.format("%.0f", snapshot.perHour) or "--"
+        self.liveState.Text = controller.state; self.liveStatus.Text = controller.detail
+        self.liveHunts.Text = Core.kindSummary(runtime.config)
+        self.totalValues.heldStingers.Text = snapshot.heldStingers and tostring(snapshot.heldStingers) or "Unavailable"
+        self.totalValues.allTimeStingers.Text = tostring(snapshot.allTimeStingers)
+        self.totalValues.sessionTime.Text = Stats.duration(snapshot.sessionTime); self.totalValues.totalTime.Text = Stats.duration(snapshot.totalTime)
     end
-    if self.liveLog then
-        local logs = self.runtime.logs
-        local recent = {}
-        for index = math.max(1, #logs - 14), #logs do table.insert(recent, logs[index]) end
-        self.liveLog.Text = table.concat(recent, "\n")
-    end
+    if self.rewardsCard then self:rewardTable(snapshot) end
+    if self.livePickup then self.livePickup.Text = string.format("%d matching inventory gains  /  %d pickup attempts", snapshot.confirmedPickups, snapshot.attempts) end
     if self.liveScouts then
-        local lines = { "Connected accounts" }
+        local lines = {}
         for _, member in ipairs(controller.scouts or {}) do
-            table.insert(lines, tostring(member.label) .. " · " .. tostring(member.role) .. " · " .. tostring(member.finds or 0) .. " finds")
-            table.insert(lines, "  " .. tostring(member.state or "Connected"))
+            table.insert(lines, tostring(member.label) .. "  /  " .. tostring(member.role) .. "  /  " .. tostring(member.finds or 0) .. " finds")
+            table.insert(lines, tostring(member.state or "Connected")); table.insert(lines, "")
         end
-        if #lines == 1 then table.insert(lines, "Scouts appear here after connecting to this room.") end
-        self.liveScouts.Text = table.concat(lines, "\n")
-    end
-    if self.liveRewards then
-        local lines = { "ITEM                 SESSION   ALL-TIME" }
-        for _, item in ipairs(Core.RewardItems) do
-            local gained = snapshot.rewards[item] or 0
-            local total = session.lifetime and session.lifetime.rewards and session.lifetime.rewards[item] or gained
-            if gained > 0 or total > 0 or table.find({ "Stinger", "Ticket", "Glue", "RedExtract", "BlueExtract" }, item) then
-                table.insert(lines, string.format("%-20s +%-8s +%s", item, tostring(gained), tostring(total)))
-            end
-        end
-        table.insert(lines, string.format("\n%d matching inventory gains / %d pickup attempts", snapshot.confirmedPickups, snapshot.attempts))
-        self.liveRewards.Text = table.concat(lines, "\n")
+        self.liveScouts.Text = #lines > 0 and table.concat(lines, "\n") or "No accounts connected yet.\nStart your local service and use the same room key on each account."
+        self.liveScouts.Size = UDim2.new(1, -10, 0, math.max(86, #lines * 18))
     end
     if self.liveWebhook then
-        local configured = self.runtime.secrets and self.runtime.secrets.webhookUrl ~= ""
-        self.liveWebhook.Text = (configured and "Webhook configured locally" or "No webhook configured") .. "\n" .. (self.runtime.notifications and self.runtime.notifications.status or "Disabled")
+        local configured = runtime.secrets and runtime.secrets.webhookUrl and runtime.secrets.webhookUrl ~= ""
+        self.liveWebhook.Text = (configured and "Webhook saved locally" or "No webhook configured") .. "\n" .. (runtime.notifications and runtime.notifications.status or "Disabled")
     end
-    if self.liveVersions then
-        self.liveVersions.Text = "Script: " .. Core.Version .. "\nService: " .. tostring(self.runtime.serviceVersion or "Not checked")
-            .. "\nGitHub: " .. tostring(self.runtime.latestVersion or "Not checked") .. "\n" .. tostring(self.runtime.versionStatus or "Not checked")
+    if self.liveVersions then self.liveVersions.Text = "Script  " .. Core.Version .. "\nService  " .. tostring(runtime.serviceVersion or "Not checked") .. "\nGitHub  " .. tostring(runtime.latestVersion or "Not checked") .. "\n" .. tostring(runtime.versionStatus or controller.relayStatus or "Not checked") end
+    if self.liveLog then
+        local lines = {}
+        for index = math.max(1, #runtime.logs - 11), #runtime.logs do table.insert(lines, runtime.logs[index]) end
+        self.liveLog.Text = #lines > 0 and table.concat(lines, "\n") or "Activity will appear here after you start."
     end
 end
 
 function UI:Destroy()
-    self.alive = false
+    self:finishSlider(false); self.alive = false
+    for _, tween in pairs(self.tweens) do pcall(tween.Cancel, tween) end
+    local index = table.find(self.controller.listeners, self.controllerListener)
+    if index then table.remove(self.controller.listeners, index) end
     self.gui:Destroy()
 end
-
 return UI
 
 end)()
