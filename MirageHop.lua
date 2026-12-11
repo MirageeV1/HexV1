@@ -4,7 +4,9 @@ local Modules = {}
 Modules.Core = (function()
 local Core = {}
 
-Core.Version = "0.2.0-dev"
+Core.Version = "0.3.0-dev"
+Core.ProtocolVersion = 2
+Core.ManifestUrl = "https://raw.githubusercontent.com/MirageeV1/HexV1/refs/heads/main/MirageHop.version.json"
 Core.PlaceId = 1537690962
 Core.HuntKinds = { "Vicious", "Sprout", "Windy" }
 Core.Defaults = {
@@ -20,6 +22,7 @@ Core.Defaults = {
     lowGraphics = false, render3d = true, autoConvert = true,
     autoResume = true, reconnect = true,
     movementRetries = 2, movementSegment = 24, stuckSeconds = 0.9,
+    statsOverlay = true, webhookReports = false, webhookMinutes = 10,
     -- Add exact texture IDs here if the current game catalog cannot be read.
     tokenPriorities = {},
 }
@@ -52,6 +55,7 @@ function Core.normalize(source)
     clamp("mondoMinutes", 1, 15); clamp("harvestAt", 0.1, 1)
     clamp("movementRetries", 0, 4); config.movementRetries = math.floor(config.movementRetries)
     clamp("movementSegment", 8, 60); clamp("stuckSeconds", 0.4, 3)
+    clamp("webhookMinutes", 1, 1440)
     if not table.find({ "Solo", "Main", "Alt" }, config.role) then config.role = "Solo" end
     local enabled = {}
     for _, kind in ipairs(Core.HuntKinds) do enabled[kind] = config.enabledKinds[kind] == true end
@@ -144,6 +148,7 @@ local priorities = {
     ["ticket"] = 80, ["enzymes"] = 75, ["oil"] = 75,
     ["blueextract"] = 75, ["redextract"] = 75, ["tropicaldrink"] = 75,
     ["royaljelly"] = 60, ["neonberry"] = 60, ["honeysuckle"] = 50,
+    ["fielddice"] = 75, ["smoothdice"] = 85, ["loadeddice"] = 90, ["startreat"] = 100,
     ["gumdrops"] = 45, ["mooncharm"] = 40,
     ["strawberry"] = 15, ["blueberry"] = 15, ["pineapple"] = 15,
     ["sunflowerseed"] = 15, ["treat"] = 10, ["honey"] = 1,
@@ -152,10 +157,24 @@ function Core.itemPriority(name)
     return priorities[tostring(name):lower():gsub("[^%w]", "")] or 20
 end
 
-function Core.sortLoot(tokens, rareFirst)
+function Core.sortLoot(tokens, rareFirst, speed)
+    speed = finite(speed) and math.max(1, speed) or 100
+    for index = #tokens, 1, -1 do
+        local token = tokens[index]
+        token.travelSeconds = token.distance / speed
+        if finite(token.remaining) and token.remaining <= token.travelSeconds + 0.25 then table.remove(tokens, index) end
+    end
     table.sort(tokens, function(a, b)
-        if rareFirst and a.priority ~= b.priority then return a.priority > b.priority end
+        local aRare, bRare = a.priority >= 60, b.priority >= 60
+        if rareFirst and aRare ~= bRare then return aRare end
+        local aSlack = finite(a.remaining) and a.remaining - a.travelSeconds or math.huge
+        local bSlack = finite(b.remaining) and b.remaining - b.travelSeconds or math.huge
+        local aUrgent, bUrgent = aSlack <= 5, bSlack <= 5
+        if aUrgent ~= bUrgent then return aUrgent end
+        if aUrgent and aSlack ~= bSlack then return aSlack < bSlack end
         if a.distance ~= b.distance then return a.distance < b.distance end
+        if aSlack ~= bSlack then return aSlack < bSlack end
+        if a.priority ~= b.priority then return a.priority > b.priority end
         return a.id < b.id
     end)
     return tokens
@@ -180,8 +199,147 @@ Core.FieldNames = { "Sunflower Field", "Dandelion Field", "Mushroom Field", "Blu
     "Spider Field", "Bamboo Field", "Strawberry Field", "Pineapple Patch", "Stump Field", "Cactus Field", "Pumpkin Patch",
     "Pine Tree Forest", "Rose Field", "Mountain Top Field", "Coconut Field", "Pepper Patch" }
 Core.PlanterTypes = { "Plastic", "Candy", "Red Clay", "Blue Clay", "Tacky", "Pesticide", "Petal", "Hydroponic", "Heat-Treated" }
+Core.RewardItems = { "Stinger", "Ticket", "Glue", "Glitter", "RedExtract", "BlueExtract", "Enzymes", "Oil",
+    "TropicalDrink", "RoyalJelly", "MagicBean", "PurplePotion", "SuperSmoothie", "Turpentine", "StarJelly",
+    "FieldDice", "SmoothDice", "LoadedDice", "Neonberry", "Gumdrops", "MoonCharm", "Treat", "Strawberry", "Blueberry", "Pineapple", "SunflowerSeed",
+    "StarTreat", "StarEgg", "DiamondEgg", "MythicEgg", "SilverEgg", "GoldEgg", "FestiveBean", "GingerbreadBear", "MicroConverter", "Whirligig" }
 
 return Core
+
+end)()
+
+Modules.Stats = (function()
+local Core = Modules.Core
+local Stats = {}
+Stats.__index = Stats
+local function number(value) return type(value) == "number" and value == value and value >= 0 and value < math.huge end
+local function count(value) return number(value) and math.floor(value) or 0 end
+local function key(value) return tostring(value):lower():gsub("[^%w]", "") end
+local aliases = {}
+for _, item in ipairs(Core.RewardItems) do aliases[key(item)] = item; aliases[key(item) .. "s"] = item end
+aliases.jelly = "RoyalJelly"
+aliases.enzyme, aliases.gumdrop = "Enzymes", "Gumdrops"
+function Stats.item(name) return aliases[key(name)] end
+
+function Stats.inventory(source)
+    if type(source) ~= "table" then return nil end
+    local result, valid = {}, false
+    for name, value in pairs(source) do
+        if number(value) then
+            valid = true
+            local item = Stats.item(name)
+            if item then result[item] = math.max(result[item] or 0, math.floor(value)) end
+        end
+    end
+    if not valid then return nil end
+    for _, item in ipairs(Core.RewardItems) do result[item] = result[item] or 0 end
+    return result
+end
+
+local function rewards(source)
+    local result = {}
+    for _, item in ipairs(Core.RewardItems) do result[item] = count(type(source) == "table" and source[item]) end
+    return result
+end
+
+function Stats.new(session)
+    session.rewards = rewards(session.rewards)
+    session.rewards.Stinger = math.max(session.rewards.Stinger, count(session.stingersGained))
+    session.stingersGained = session.rewards.Stinger
+    session.confirmedPickups, session.confirmedKills = count(session.confirmedPickups), count(session.confirmedKills)
+    session.killsByKind = type(session.killsByKind) == "table" and session.killsByKind or {}
+    session.killIds = type(session.killIds) == "table" and session.killIds or {}
+    if type(session.lifetime) ~= "table" then
+        session.lifetime = { rewards = Core.copy(session.rewards), confirmedKills = session.confirmedKills,
+            confirmedPickups = session.confirmedPickups, encounters = count(session.encounters),
+            activeSeconds = number(session.activeSeconds) and session.activeSeconds or 0 }
+    end
+    local total = session.lifetime
+    total.rewards = rewards(total.rewards)
+    for _, field in ipairs({ "confirmedKills", "confirmedPickups", "encounters" }) do total[field] = count(total[field]) end
+    total.activeSeconds = number(total.activeSeconds) and total.activeSeconds or 0
+    session.activeSeconds = number(session.activeSeconds) and session.activeSeconds or 0
+    return setmetatable({ session = session, readable = false, confirmedTokens = setmetatable({}, { __mode = "k" }) }, Stats)
+end
+
+function Stats:resetBaseline() self.previous, self.inventory, self.readable = nil, nil, false end
+
+function Stats:observe(source, record)
+    local inventory = Stats.inventory(source)
+    if not inventory then self.readable = false; return {} end
+    local changes = {}
+    if self.previous and record then
+        for _, item in ipairs(Core.RewardItems) do
+            local gained = math.max(0, inventory[item] - self.previous[item])
+            if gained > 0 then
+                changes[item] = gained
+                self.session.rewards[item] = self.session.rewards[item] + gained
+                self.session.lifetime.rewards[item] = self.session.lifetime.rewards[item] + gained
+            end
+        end
+    end
+    self.previous, self.inventory, self.readable = inventory, inventory, true
+    self.session.stingersGained = self.session.rewards.Stinger
+    return changes
+end
+
+function Stats:matchPickup(tokenId, item, before, after)
+    item = Stats.item(item)
+    if not item or not number(before) or not number(after) or after <= before or self.confirmedTokens[tokenId] then return false end
+    self.confirmedTokens[tokenId] = true
+    self.session.confirmedPickups = self.session.confirmedPickups + 1
+    self.session.lifetime.confirmedPickups = self.session.lifetime.confirmedPickups + 1
+    return true
+end
+
+function Stats:kill(kind, id, unix)
+    if kind == "Sprout" or self.session.killIds[id] then return false end
+    self.session.killIds[id] = unix
+    self.session.confirmedKills = self.session.confirmedKills + 1
+    self.session.killsByKind[kind] = count(self.session.killsByKind[kind]) + 1
+    self.session.lifetime.confirmedKills = self.session.lifetime.confirmedKills + 1
+    return true
+end
+
+function Stats:encounter()
+    self.session.encounters = count(self.session.encounters) + 1
+    self.session.lifetime.encounters = self.session.lifetime.encounters + 1
+end
+
+function Stats:addTime(seconds)
+    if not number(seconds) then return end
+    self.session.activeSeconds = self.session.activeSeconds + seconds
+    self.session.lifetime.activeSeconds = self.session.lifetime.activeSeconds + seconds
+end
+
+function Stats:resetSession(unix)
+    local session = self.session
+    session.startedAt, session.activeSeconds, session.hops, session.encounters = unix, 0, 0, 0
+    session.lootAttempts, session.confirmedPickups, session.confirmedKills = 0, 0, 0
+    session.rewards, session.stingersGained, session.killsByKind = rewards(), 0, {}
+    self.confirmedTokens = setmetatable({}, { __mode = "k" })
+    self.previous = nil
+end
+
+function Stats.duration(seconds)
+    seconds = math.floor(math.max(0, tonumber(seconds) or 0))
+    return string.format("%dh %dm %ds", math.floor(seconds / 3600), math.floor(seconds / 60) % 60, seconds % 60)
+end
+
+function Stats.snapshot(session, tracker, pendingSeconds)
+    local active = (session.activeSeconds or 0) + (pendingSeconds or 0)
+    local total = session.lifetime or {}
+    return { sessionStingers = session.stingersGained or 0,
+        heldStingers = tracker and tracker.readable and tracker.inventory and tracker.inventory.Stinger or nil,
+        allTimeStingers = total.rewards and total.rewards.Stinger or session.stingersGained or 0,
+        sessionKills = session.confirmedKills or 0, allTimeKills = total.confirmedKills or 0,
+        sessionTime = active, totalTime = (total.activeSeconds or session.activeSeconds or 0) + (pendingSeconds or 0),
+        perHour = active >= 30 and (session.stingersGained or 0) / (active / 3600) or nil,
+        encounters = session.encounters or 0, attempts = session.lootAttempts or 0, confirmedPickups = session.confirmedPickups or 0,
+        rewards = Core.copy(session.rewards or {}) }
+end
+
+return Stats
 
 end)()
 
@@ -206,9 +364,13 @@ function Runtime.new()
     self.folder = "MirageHop"
     self.configPath = self.folder .. "/settings-" .. tostring(self.player.UserId) .. ".json"
     self.sessionPath = self.folder .. "/session-" .. tostring(self.player.UserId) .. ".json"
+    self.secretsPath = self.folder .. "/private-" .. tostring(self.player.UserId) .. ".json"
     self.connections = {}
     self.logs = {}
     self.config = Core.normalize(self:readJson(self.configPath))
+    local private = self:readJson(self.secretsPath)
+    self.secrets = { webhookUrl = type(private) == "table" and type(private.webhookUrl) == "string" and private.webhookUrl or "" }
+    self.versionStatus = "Not checked"
     if type(self.env.MirageHopConfig) == "table" then
         local merged = Core.copy(self.config)
         for key, value in pairs(self.env.MirageHopConfig) do merged[key] = value end
@@ -232,6 +394,7 @@ function Runtime.new()
     self.session.visited = type(self.session.visited) == "table" and self.session.visited or {}
     self.session.visited[game.JobId] = os.time()
     self.session.running = false
+    self.stats = Modules.Stats.new(self.session)
     self.lastStingers = nil
     self.executor = "Unknown"
     if callable(identifyexecutor) then
@@ -260,9 +423,10 @@ end
 
 function Runtime:save()
     if self.activeAt then
-        self.session.activeSeconds = self.session.activeSeconds + math.max(0, os.clock() - self.activeAt)
+        self.stats:addTime(math.max(0, os.clock() - self.activeAt))
         self.activeAt = os.clock()
     end
+    for id, at in pairs(self.session.killIds) do if type(at) ~= "number" or at < os.time() - 86400 then self.session.killIds[id] = nil end end
     self.config = Core.normalize(self.config)
     local cutoff = os.time() - 1200
     for _, key in ipairs({ "visited", "completed" }) do
@@ -276,10 +440,32 @@ function Runtime:save()
 end
 
 function Runtime:log(message)
-    message = tostring(message)
+    message = self:redact(message)
     table.insert(self.logs, os.date("!%H:%M:%S") .. "  " .. message)
     if #self.logs > 60 then table.remove(self.logs, 1) end
     print("[MirageHop] " .. message)
+end
+
+function Runtime:redact(message)
+    message = tostring(message)
+    for _, secret in ipairs({ self.config.room or "", self.secrets and self.secrets.webhookUrl or "" }) do
+        if secret ~= "" then message = message:gsub(secret:gsub("(%W)", "%%%1"), "[private]") end
+    end
+    return message
+end
+
+function Runtime:resetSession()
+    if self.session.running then return false end
+    self.stats:resetSession(os.time())
+    self.activeAt = nil
+    return self:save()
+end
+
+function Runtime:saveWebhook(url)
+    local candidate = { webhookUrl = url }
+    local saved = self:writeJson(self.secretsPath, candidate)
+    if saved then self.secrets = candidate end
+    return saved
 end
 
 function Runtime:connect(signal, callback)
@@ -297,7 +483,7 @@ function Runtime.wait(seconds, alive)
     return not alive or alive()
 end
 
-function Runtime:request(options, timeout)
+function Runtime:rawRequest(options, timeout)
     if not self.http then return nil, "HTTP request API unavailable" end
     local box = { done = false }
     task.spawn(function()
@@ -308,19 +494,53 @@ function Runtime:request(options, timeout)
     while not box.done and os.clock() < deadline do task.wait(0.05) end
     if not box.done then return nil, "HTTP request timed out" end
     if not box.ok or type(box.result) ~= "table" then
-        local message = tostring(box.result):sub(1, 200)
-        if self.config.room ~= "" then message = message:gsub(self.config.room:gsub("(%W)", "%%%1"), "[room]") end
+        local message = self:redact(tostring(box.result):sub(1, 200))
         return nil, "HTTP request failed: " .. message
     end
-    local status = tonumber(box.result.StatusCode or box.result.Status)
+    return box.result
+end
+
+function Runtime:request(options, timeout)
+    local response, err = self:rawRequest(options, timeout)
+    if not response then return nil, err end
+    local status = tonumber(response.StatusCode or response.Status)
     if not status or status < 200 or status >= 300 then return nil, "HTTP " .. tostring(status or "error") end
-    return box.result.Body or box.result.body or ""
+    return response.Body or response.body or ""
+end
+
+function Runtime:checkVersions()
+    local body, err = self:request({ Url = self.config.relay .. "/health", Method = "GET" }, 5)
+    if not body then self.versionStatus = "Local service unavailable"; return false, err end
+    local ok, health = pcall(self.services.HttpService.JSONDecode, self.services.HttpService, body)
+    if not ok or type(health) ~= "table" or health.service ~= "MirageHop" then
+        self.versionStatus = "Local service not recognized"; return false, self.versionStatus
+    end
+    self.serviceVersion, self.bundleVersion = health.version, health.bundleVersion
+    if health.protocolVersion ~= Core.ProtocolVersion then
+        self.versionStatus = "Local service update required"
+        return false, "Script/service versions are incompatible. Restart the updated local service and re-execute the GitHub loader."
+    end
+    if health.bundleVersion ~= Core.Version then
+        self.versionStatus = "Local script copy differs"
+        return false, "Local bundle is " .. tostring(health.bundleVersion or "missing") .. "; this script is " .. Core.Version .. ". Rebuild/restart the local service and use the latest loader."
+    end
+    self.versionStatus = "Script and service match"
+    local latest = self:request({ Url = Core.ManifestUrl, Method = "GET" }, 4)
+    if latest then
+        local parsed, manifest = pcall(self.services.HttpService.JSONDecode, self.services.HttpService, latest)
+        if parsed and type(manifest) == "table" and type(manifest.version) == "string" then
+            self.latestVersion = manifest.version
+            if manifest.version ~= Core.Version then self.versionStatus = "Compatible locally; GitHub has " .. manifest.version end
+        end
+    end
+    return true
 end
 
 function Runtime:relay(endpoint, payload)
     if #self.config.room < 6 then return nil, "Set a room key with at least 6 characters" end
     payload = payload or {}
     payload.clientId = self.session.clientId
+    payload.protocolVersion, payload.clientVersion = Core.ProtocolVersion, Core.Version
     if payload.epoch == nil then payload.epoch = self.runEpoch or 0 end
     local response, err = self:request({
         Url = self.config.relay .. endpoint, Method = "POST",
@@ -350,6 +570,8 @@ function Runtime:prepareTeleport()
         if not body then return nil, "Start the MirageHop relay: " .. tostring(err) end
         local valid = body:find("MirageHop: generated", 1, true)
         if not valid then return nil, "Relay did not return a MirageHop bundle" end
+        local version = body:match('Core.Version = "([^"]+)"')
+        if version ~= Core.Version then return nil, "Cached script version differs; update/restart the local service before hopping" end
         local ok = pcall(writefile, self.folder .. "/MirageHop.lua", body)
         if not ok then return nil, "Could not cache the script for teleport resume" end
         self.bundleCached = true
@@ -410,6 +632,96 @@ function Runtime:destroy()
 end
 
 return Runtime
+
+end)()
+
+Modules.Notifications = (function()
+local Core = Modules.Core
+local Stats = Modules.Stats
+local Notifications = {}
+Notifications.__index = Notifications
+
+function Notifications.validUrl(url)
+    if type(url) ~= "string" or #url > 300 then return false end
+    return url:match("^https://discord%.com/api/webhooks/%d+/[%w_%.%-]+$") ~= nil
+        or url:match("^https://discord%.com/api/v%d+/webhooks/%d+/[%w_%.%-]+$") ~= nil
+end
+
+function Notifications.new(runtime)
+    return setmetatable({ runtime = runtime, busy = false, status = "Disabled" }, Notifications)
+end
+
+function Notifications.payload(snapshot, reason)
+    local fields = {
+        { name = "Session stingers", value = tostring(snapshot.sessionStingers), inline = true },
+        { name = "Stingers held", value = snapshot.heldStingers and tostring(snapshot.heldStingers) or "Unavailable", inline = true },
+        { name = "Stingers / hour", value = snapshot.perHour and string.format("%.0f", snapshot.perHour) or "Warming up", inline = true },
+        { name = "Session kills (observed)", value = tostring(snapshot.sessionKills), inline = true },
+        { name = "All-time kills (observed)", value = tostring(snapshot.allTimeKills), inline = true },
+        { name = "All-time stingers gained", value = tostring(snapshot.allTimeStingers), inline = true },
+        { name = "Session time", value = Stats.duration(snapshot.sessionTime), inline = true },
+        { name = "Total active time", value = Stats.duration(snapshot.totalTime), inline = true },
+    }
+    local items = {}
+    for _, item in ipairs(Core.RewardItems) do
+        local gained = snapshot.rewards[item] or 0
+        if gained > 0 then table.insert(items, item .. ": +" .. tostring(gained)) end
+    end
+    table.insert(fields, { name = "Observed inventory gains", value = (#items > 0 and table.concat(items, "\n") or "None observed yet"):sub(1, 1000), inline = false })
+    return { username = "MirageHop", allowed_mentions = { parse = {} }, embeds = { {
+        title = "MirageHop session report", description = reason == "Stopped" and "Session stopped" or reason == "Manual" and "Current session summary" or "Scheduled session summary",
+        color = 8761599, fields = fields, footer = { text = Core.Version .. " | Inventory-based counters; kill totals require observed death" },
+    } } }
+end
+
+function Notifications:send(reason)
+    local runtime = self.runtime
+    if self.busy or not runtime.config.webhookReports or runtime.config.role == "Alt" then return false end
+    local url = runtime.secrets and runtime.secrets.webhookUrl
+    if not Notifications.validUrl(url) then self.status = "Set a valid Discord webhook URL"; return false end
+    local now = os.time()
+    if now < (runtime.session.nextWebhookTry or 0) then return false end
+    self.busy = true
+    local snapshot = Stats.snapshot(runtime.session, runtime.stats, runtime.activeAt and os.clock() - runtime.activeAt or 0)
+    local body = runtime.services.HttpService:JSONEncode(Notifications.payload(snapshot, reason))
+    body = body:gsub('"parse"%s*:%s*{}', '"parse":[]')
+    local response = runtime:rawRequest({ Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = body }, 10)
+    self.busy = false
+    local status = response and tonumber(response.StatusCode or response.Status)
+    if status and status >= 200 and status < 300 then
+        runtime.session.lastWebhookSent = now
+        local headers = response.Headers or {}
+        local resetAfter = tonumber(headers["X-RateLimit-Reset-After"] or headers["x-ratelimit-reset-after"]) or 0
+        runtime.session.nextWebhookTry = now + ((headers["X-RateLimit-Remaining"] or headers["x-ratelimit-remaining"]) == "0" and math.clamp(resetAfter, 0, 3600) or 0)
+        self.status = "Last report sent"
+        runtime:save()
+        return true
+    end
+    local retry = 60
+    if status == 429 then
+        local ok, data = pcall(runtime.services.HttpService.JSONDecode, runtime.services.HttpService, response.Body or "{}")
+        if ok and type(data) == "table" and type(data.retry_after) == "number" then retry = math.clamp(data.retry_after, 1, 3600) end
+        local headers = response.Headers or {}
+        retry = tonumber(headers["Retry-After"] or headers["retry-after"]) or retry
+    end
+    runtime.session.nextWebhookTry = now + math.clamp(retry, 1, 3600)
+    self.status = status == 429 and "Rate limited; cooldown active" or "Report unavailable; try again later"
+    runtime:save()
+    return false
+end
+
+function Notifications:tick(reason)
+    local runtime = self.runtime
+    if not runtime.config.webhookReports then self.status = "Disabled"; return end
+    if runtime.config.role == "Alt" then self.status = "Scouts do not send reports"; return end
+    if not Notifications.validUrl(runtime.secrets and runtime.secrets.webhookUrl) then self.status = "Set a valid Discord webhook URL"; return end
+    local due = (runtime.session.lastWebhookSent or runtime.session.startedAt) + runtime.config.webhookMinutes * 60
+    if reason == "Stopped" or os.time() >= due then
+        task.spawn(function() self:send(reason or "Scheduled") end)
+    end
+end
+
+return Notifications
 
 end)()
 
@@ -592,7 +904,8 @@ end
 local function compact(value) return tostring(value):lower():gsub("[^%w]", "") end
 
 function World.new(runtime)
-    local self = setmetatable({ runtime = runtime, storage = runtime.services.ReplicatedStorage, textures = {}, seenTokens = setmetatable({}, { __mode = "k" }) }, World)
+    local self = setmetatable({ runtime = runtime, storage = runtime.services.ReplicatedStorage, textures = {},
+        tokenStates = setmetatable({}, { __mode = "k" }), monsterIds = setmetatable({}, { __mode = "k" }), seenTokens = setmetatable({}, { __mode = "k" }) }, World)
     self:loadTokenCatalog()
     return self
 end
@@ -626,14 +939,10 @@ function World:stingers()
 end
 
 function World:updateRewards()
-    local current = self:stingers()
-    local runtime = self.runtime
-    if current then
-        if runtime.lastStingers then
-            runtime.session.stingersGained = runtime.session.stingersGained + math.max(0, current - runtime.lastStingers)
-        end
-        runtime.lastStingers = current
-    end
+    local stats = self:stats()
+    local inventory = stats and (stats.Eggs or stats.Inventory)
+    if self.runtime.stats then return self.runtime.stats:observe(inventory, self.runtime.session.running) end
+    return {}
 end
 
 function World:fieldAt(point)
@@ -752,24 +1061,48 @@ function World:loadTokenCatalog()
     end
 end
 
+function World:remainingLife(token, state)
+    local now = os.clock()
+    for _, name in ipairs({ "ExpiresAt", "ExpireAt", "ExpirationTime" }) do
+        local value = token:GetAttribute(name)
+        if type(value) == "number" and value == value and value < math.huge and value > 1000000000 then
+            if value > 1000000000000 then value = value / 1000 end
+            local ok, serverNow = pcall(workspace.GetServerTimeNow, workspace)
+            if ok then return value - serverNow end
+        end
+    end
+    for _, name in ipairs({ "TimeLeft", "RemainingLifetime" }) do
+        local value = token:GetAttribute(name)
+        if type(value) == "number" and value == value and value >= 0 and value < 86400 then
+            if state.ttlSource ~= name or state.ttlValue ~= value then state.ttlSource, state.ttlValue, state.expires = name, value, now + value end
+            return state.expires - now
+        end
+    end
+    return nil -- Unknown lifetime stays unknown; there is no invented fixed expiry.
+end
+
 function World:tokens(center, radius)
     local tokens = {}
+    local root = self:root()
+    local from = root and root.Position or center
     for index, token in ipairs(children(workspace:FindFirstChild("Collectibles"))) do
         if index > 2000 then break end
         local retryAt = self.seenTokens[token]
-        if token:IsA("BasePart") and token.Transparency < 0.9 and (not retryAt or os.clock() >= retryAt) and token.CFrame.UpVector.Y > 0.8 then
-            local distance = (token.Position - center).Magnitude
-            if distance <= radius then
+        local state = self.tokenStates[token]
+        if not state then state = { attempts = 0 }; self.tokenStates[token] = state end
+        if token:IsA("BasePart") and not state.confirmed and token.Transparency < 0.9 and (not retryAt or os.clock() >= retryAt) and token.CFrame.UpVector.Y > 0.8 then
+            if (token.Position - center).Magnitude <= radius then
+                local distance = (token.Position - from).Magnitude
                 local decal = token:FindFirstChildOfClass("Decal")
                 local texture = decal and decal.Texture:match("(%d+)") or ""
                 local name = token:GetAttribute("ItemType") or token:GetAttribute("TokenType") or self.textures[texture] or token.Name
                 local priority = self.runtime.config.tokenPriorities[texture] or Core.itemPriority(name)
                 table.insert(tokens, { instance = token, position = token.Position, distance = distance,
-                    priority = priority, id = tostring(index), name = name })
+                    priority = priority, id = tostring(index), name = name, remaining = self:remainingLife(token, state) })
             end
         end
     end
-    return Core.sortLoot(tokens, self.runtime.config.rareFirst)
+    return Core.sortLoot(tokens, self.runtime.config.rareFirst, self.runtime.config.moveSpeed)
 end
 
 function World:cancelMovement()
@@ -835,12 +1168,26 @@ function World:collect(center, seconds, alive, radius)
         if #choices == 0 then Runtime.wait(0.35, alive)
         else
             local token = choices[1]
-            if self:move(token.position + Vector3.new(0, 2, 0), alive, 3) then
-                Runtime.wait(0.25, alive)
-                self.runtime.session.lootAttempts = self.runtime.session.lootAttempts + 1
-                -- Disappearance alone cannot prove which player collected a drop.
-                self.seenTokens[token.instance] = os.clock() + 2
+            local tracker = self.runtime.stats
+            self:updateRewards()
+            local item = Modules.Stats.item(token.name)
+            local before = tracker and tracker.readable and tracker.inventory and item and tracker.inventory[item]
+            local state = self.tokenStates[token.instance]
+            local budget = math.min(deadline - os.clock(), token.travelSeconds + 1.25, token.remaining and token.remaining - 0.1 or math.huge)
+            self.runtime.session.lootAttempts = self.runtime.session.lootAttempts + 1
+            state.attempts = state.attempts + 1
+            local function available()
+                local remaining = self:remainingLife(token.instance, state)
+                return alive() and token.instance.Parent ~= nil and (not remaining or remaining > 0)
             end
+            if budget > 0 and available() then self:move(token.position + Vector3.new(0, 2, 0), available, budget) end
+            for _ = 1, 4 do
+                if not Runtime.wait(0.15, alive) then break end
+                self:updateRewards()
+                local after = tracker and tracker.readable and tracker.inventory and item and tracker.inventory[item]
+                if tracker and tracker:matchPickup(token.instance, token.name, before, after) then state.confirmed = true; break end
+            end
+            self.seenTokens[token.instance] = os.clock() + (state.attempts >= 3 and 10 or 1)
         end
         self:updateRewards()
     end
@@ -915,7 +1262,30 @@ function World:convert(alive)
     return alive() and pollen.Value < capacity * 0.95
 end
 
+function World:watchKill(target, alive, watches)
+    local object = target.instance
+    if not object or target.kind == "Sprout" or target.stage ~= "Active" or watches[object] then return end
+    local humanoid = object:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+    self.monsterIds[object] = self.monsterIds[object] or (game.JobId .. ":" .. self.runtime.services.HttpService:GenerateGUID(false))
+    local function confirm()
+        if alive() and self.runtime.session.running and humanoid.Health <= 0 then
+            self.runtime.stats:kill(target.kind, self.monsterIds[object], os.time())
+        end
+    end
+    watches[object] = humanoid.Died:Connect(confirm)
+    confirm()
+end
+
 function World:farm(target, alive, status, interrupt)
+    local watches = {}
+    local ok, result, detail = pcall(self._farm, self, target, alive, status, interrupt, watches)
+    for _, connection in pairs(watches) do connection:Disconnect() end
+    if not ok then error(result, 0) end
+    return result, detail
+end
+
+function World:_farm(target, alive, status, interrupt, watches)
     local runtime = self.runtime
     local origin = target.position
     local deadline = os.clock() + runtime.config.fightSeconds
@@ -935,6 +1305,7 @@ function World:farm(target, alive, status, interrupt)
             if candidate.kind == target.kind and (target.kind ~= "Sprout" or candidate.field == target.field) then current = candidate; break end
         end
         if current then
+            self:watchKill(current, running, watches)
             if target.kind == "Vicious" and not Core.matches(current, runtime.config) then return false, "Vicious metadata no longer matches filters" end
             lastSeen = os.clock()
             if current.stage == "Active" then engaged = true end
@@ -1201,6 +1572,11 @@ function Controller:heartbeat(alive)
         filter = self.runtime:filter(self:kinds()) })
     if not alive() then return false end
     if not response then self.relayStatus = tostring(err); return false end
+    if response.protocolVersion ~= Core.ProtocolVersion then
+        self:stop()
+        self:setStatus("Update required", "Script/service versions differ; restart the updated service and loader")
+        return false
+    end
     self.relayStatus = "Connected"
     self.alts = response.alts or 0
     self.roomHasMain = response.main
@@ -1295,7 +1671,7 @@ function Controller:encounter(target, alive, assignment)
     end
     self.runtime.session.completed[key] = os.time()
     if ok then
-        self.runtime.session.encounters = self.runtime.session.encounters + 1
+        if self.runtime.stats then self.runtime.stats:encounter() else self.runtime.session.encounters = self.runtime.session.encounters + 1 end
         if target.kind == "Mondo" then self.runtime.session.mondoHour = math.floor(os.time() / 3600) end
     end
     if assignment then self:complete(assignment.id, alive) end
@@ -1442,12 +1818,16 @@ function Controller:start()
     local generation = self.generation
     local function alive() return self.running and self.generation == generation end
     self.running = true
+    if self.runtime.stats then self.runtime.stats:resetBaseline() end
     self.runtime.activeAt = os.clock()
     self.runtime.session.running = true
     self.runtime:save()
     self.runtime:applyGraphics()
     task.spawn(function()
         local ok, err = xpcall(function()
+            self:setStatus("Checking", "Checking script and local service versions")
+            local compatible, mismatch = self.runtime:checkVersions()
+            if not compatible then error(mismatch, 0) end
             self:setStatus("Connecting", "Connecting to your MirageHop room")
             if not self:heartbeat(alive) then error("Relay unavailable: " .. self.relayStatus, 0) end
             if not alive() then return end
@@ -1467,7 +1847,10 @@ function Controller:start()
                 while alive() do
                     if not Runtime.wait(4, alive) then return end
                     self:heartbeat(alive)
-                    if alive() then self.world:updateRewards(); self.runtime:save() end
+                    if alive() then
+                        self.world:updateRewards(); self.runtime:save()
+                        if self.runtime.notifications then self.runtime.notifications:tick() end
+                    end
                 end
             end)
             self:work(alive)
@@ -1490,6 +1873,7 @@ function Controller:stop(preserve)
     end
     self.runtime:save()
     self.runtime.activeAt = nil
+    if wasRunning and not preserve and self.runtime.notifications then self.runtime.notifications:tick("Stopped") end
     self:setStatus("Stopped", "Stopped · movement and pending tasks cancelled")
     if wasRunning then
         task.spawn(function() self.runtime:relay("/leave", { epoch = epoch }) end)
@@ -1508,6 +1892,7 @@ end)()
 
 Modules.UI = (function()
 local Core = Modules.Core
+local Stats = Modules.Stats
 local UI = {}
 UI.__index = UI
 
@@ -1554,7 +1939,7 @@ function UI.new(controller)
     make("Frame", { Size = UDim2.new(1, -30, 0, 1), Position = UDim2.fromOffset(15, 54), BorderSizePixel = 0, BackgroundColor3 = colors.line }, self.frame)
     local sidebar = make("Frame", { Position = UDim2.fromOffset(12, 72), Size = UDim2.new(0, 142, 1, -160), BackgroundTransparency = 1 }, self.frame)
     make("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
-    for index, name in ipairs({ "Overview", "Hunting", "Loot & planters", "Accounts", "Settings", "Diagnostics" }) do
+    for index, name in ipairs({ "Overview", "Hunting", "Loot & planters", "Rewards", "Accounts", "Settings", "Diagnostics" }) do
         local button = make("TextButton", { LayoutOrder = index, Size = UDim2.new(1, 0, 0, 37), BackgroundColor3 = colors.panel,
             Text = name, TextColor3 = colors.muted, Font = Enum.Font.GothamMedium, TextSize = 12, BorderSizePixel = 0 }, sidebar)
         round(button, 7)
@@ -1597,6 +1982,7 @@ function UI.new(controller)
             self.frame.Position = UDim2.fromOffset(math.clamp(x, 0, math.max(0, screen.X - width)), math.clamp(y, 0, math.max(0, screen.Y - 55)))
         end
     end)
+    self:makeStatsOverlay()
     table.insert(controller.listeners, function() if self.alive then self:refresh() end end)
     self:show("Overview")
     task.spawn(function()
@@ -1606,12 +1992,87 @@ function UI.new(controller)
 end
 
 function UI:change(key, value)
-    if self.controller.running then self.footer.Text = "Stop MirageHop before changing settings"; return false end
+    if self.controller.running and key ~= "statsOverlay" then self.footer.Text = "Stop MirageHop before changing settings"; return false end
     self.runtime.config[key] = value
     self.runtime.config = Core.normalize(self.runtime.config)
     local ok = self.runtime:save()
     self.footer.Text = ok and "Settings saved for this account" or "Settings active for this session; file save unavailable"
     return true
+end
+
+function UI:resetCounters()
+    if self.controller.running then self.footer.Text = "Stop farming before resetting session stats"; return end
+    if self.runtime.resetSession then self.runtime:resetSession()
+    else
+        local tracker = Stats.new(self.runtime.session)
+        tracker:resetSession(os.time()); self.runtime:save()
+    end
+    self.footer.Text = "Session reset; all-time totals preserved"
+    self:refresh()
+end
+
+function UI:statsText(snapshot)
+    return table.concat({
+        "Session stingers: " .. snapshot.sessionStingers,
+        "Total stingers held: " .. (snapshot.heldStingers and tostring(snapshot.heldStingers) or "Unavailable"),
+        "All-time stingers gained: " .. snapshot.allTimeStingers,
+        "Session kills (observed): " .. snapshot.sessionKills,
+        "All-time kills (observed): " .. snapshot.allTimeKills,
+        "Stingers per hour: " .. (snapshot.perHour and string.format("%.0f", snapshot.perHour) or "Warming up"),
+        "Session time: " .. Stats.duration(snapshot.sessionTime),
+        "Total active time: " .. Stats.duration(snapshot.totalTime),
+    }, "\n")
+end
+
+function UI:makeStatsOverlay()
+    local runtime = self.runtime
+    self.statsFrame = make("Frame", { Name = "StatsOverlay", Position = UDim2.fromOffset(18, 18), Size = UDim2.fromOffset(250, 350),
+        BackgroundColor3 = colors.background, BorderSizePixel = 0, Active = true }, self.gui)
+    round(self.statsFrame, 10)
+    make("UIStroke", { Color = colors.line, Thickness = 1 }, self.statsFrame)
+    local header = label(self.statsFrame, "MIRAGEHOP / STATS", 14, colors.accent)
+    header.Position = UDim2.fromOffset(12, 9); header.Size = UDim2.new(1, -22, 0, 25); header.Font = Enum.Font.GothamBold
+    self.hudStatus = label(self.statsFrame, "Ready", 11, colors.green)
+    self.hudStatus.Position = UDim2.fromOffset(12, 41); self.hudStatus.Size = UDim2.new(1, -24, 0, 42)
+    self.hudStats = label(self.statsFrame, "", 12, colors.text)
+    self.hudStats.Position = UDim2.fromOffset(12, 88); self.hudStats.Size = UDim2.new(1, -24, 0, 210)
+    self.hudStats.TextYAlignment = Enum.TextYAlignment.Top
+    self.hudReset = make("TextButton", { Text = "Reset session", Position = UDim2.new(0, 12, 1, -40), Size = UDim2.new(1, -24, 0, 28),
+        BackgroundColor3 = colors.input, TextColor3 = colors.accent, Font = Enum.Font.GothamMedium, TextSize = 11, BorderSizePixel = 0 }, self.statsFrame)
+    round(self.hudReset, 6)
+    runtime:connect(self.hudReset.MouseButton1Click, function() self:resetCounters() end)
+    local dragging, origin, start
+    runtime:connect(self.statsFrame.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging, origin, start = true, input.Position, self.statsFrame.Position end
+    end)
+    runtime:connect(runtime.services.UserInputService.InputEnded, function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end end)
+    runtime:connect(runtime.services.UserInputService.InputChanged, function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Position - origin
+            local viewport = workspace.CurrentCamera.ViewportSize
+            self.statsFrame.Position = UDim2.fromOffset(math.clamp(start.X.Offset + delta.X, 0, math.max(0, viewport.X - 250)), math.clamp(start.Y.Offset + delta.Y, 0, math.max(0, viewport.Y - 40)))
+        end
+    end)
+end
+
+function UI:webhookInput()
+    local frame = self:row("Discord webhook URL (saved privately)", 74)
+    frame:FindFirstChildOfClass("TextLabel").Size = UDim2.new(1, -20, 0, 29)
+    local input = make("TextBox", { Name = "WebhookInput", Position = UDim2.fromOffset(10, 34), Size = UDim2.new(1, -20, 0, 29),
+        BackgroundColor3 = colors.input, TextColor3 = colors.text, PlaceholderColor3 = colors.muted,
+        PlaceholderText = "Paste URL here; it clears after saving", Text = "", Font = Enum.Font.Gotham, TextSize = 11,
+        ClearTextOnFocus = false, BorderSizePixel = 0 }, frame)
+    round(input, 6)
+    input.FocusLost:Connect(function()
+        local url = input.Text:match("^%s*(.-)%s*$")
+        input.Text = ""
+        if url == "" then return end
+        if self.controller.running then self.footer.Text = "Stop farming before changing the webhook"; return end
+        if not Modules.Notifications.validUrl(url) then self.footer.Text = "Use a valid HTTPS Discord webhook URL"; return end
+        local saved = self.runtime:saveWebhook(url)
+        self.footer.Text = saved and "Webhook saved privately on this PC" or "Could not save webhook"
+        self:refresh()
+    end)
 end
 
 function UI:section(title, description)
@@ -1813,7 +2274,7 @@ end
 
 function UI:show(tab)
     self.tab = tab
-    self.liveStatus, self.liveStats, self.liveLog, self.liveScouts = nil, nil, nil, nil
+    self.liveStatus, self.liveStats, self.liveLog, self.liveScouts, self.liveRewards, self.liveWebhook, self.liveVersions = nil, nil, nil, nil, nil, nil, nil
     self.dropdowns = {}
     self.content:ClearAllChildren()
     self.content.CanvasPosition = Vector2.zero
@@ -1829,7 +2290,9 @@ function UI:show(tab)
         self.liveStatus.TextColor3 = colors.green
         self.liveStatus.Size = UDim2.new(1, -8, 0, 54)
         self.liveStats = self:note("")
-        self.liveStats.Size = UDim2.new(1, -8, 0, 95)
+        self.liveStats.Size = UDim2.new(1, -8, 0, 205)
+        self.liveStats.TextSize = 13
+        self:button("Reset session stats", function() self:resetCounters() end)
         self:choice("Account role", "role", { "Solo", "Main", "Alt" })
         self:note("Enabled hunts: " .. Core.kindSummary(self.runtime.config))
         self:button("Configure hunting targets", function() self:show("Hunting") end)
@@ -1857,6 +2320,23 @@ function UI:show(tab)
         self:input("Harvest threshold (0.1–1)", "harvestAt", true)
         self:listInput("Reusable planter types (up to 3)", "planterTypes")
         self:note("Planter ownership and harvest removal are checked before replanting. Use Diagnostics to check the current game's planter state.")
+    elseif tab == "Rewards" then
+        self:section("Your rewards", "Counts come from observed inventory increases. Missing inventory data is shown as unavailable.")
+        self.liveRewards = self:note("")
+        self.liveRewards.Font = Enum.Font.Code
+        self.liveRewards.TextYAlignment = Enum.TextYAlignment.Top
+        self:toggle("Discord summary reports", "webhookReports")
+        self:input("Report interval (minutes)", "webhookMinutes", true)
+        self:webhookInput()
+        self.liveWebhook = self:note("")
+        self:note("Reports contain these counters and item gains. Room keys, webhook URLs and account names are excluded. Scouts do not send reports.")
+        self:button("Send current stats to Discord", function()
+            if self.runtime.notifications then task.spawn(function() self.runtime.notifications:send("Manual"); self:refresh() end) end
+        end)
+        self:button("Clear saved webhook", function()
+            if self.controller.running then self.footer.Text = "Stop farming before changing the webhook"; return end
+            if self.runtime.saveWebhook then self.runtime:saveWebhook(""); self:change("webhookReports", false); self:refresh() end
+        end)
     elseif tab == "Accounts" then
         self:section("One room. A wider search.", "Run the local relay and give each of your accounts the same room key.")
         self:choice("This account", "role", { "Solo", "Main", "Alt" })
@@ -1876,15 +2356,14 @@ function UI:show(tab)
         self:toggle("Reconnect on disconnect", "reconnect")
         self:toggle("Low graphics while running", "lowGraphics")
         self:toggle("Render the 3D world", "render3d")
-        self:button("Reset session counters", function()
-            if self.controller.running then self.footer.Text = "Stop before resetting counters"; return end
-            local session = self.runtime.session
-            session.startedAt, session.hops, session.encounters, session.lootAttempts, session.stingersGained, session.activeSeconds = os.time(), 0, 0, 0, 0, 0
-            self.runtime.lastStingers = nil
-            self.runtime:save(); self.footer.Text = "Session counters reset"
-        end)
+        self:toggle("Compact stats overlay", "statsOverlay")
+        self:button("Reset session counters", function() self:resetCounters() end)
     elseif tab == "Diagnostics" then
         self:section("See what is happening", self.runtime.executor .. " · MirageHop " .. Core.Version)
+        self.liveVersions = self:note("")
+        self:button("Check script and service versions", function()
+            task.spawn(function() if self.runtime.checkVersions then self.runtime:checkVersions(); self:refresh() end end)
+        end)
         self:button("Export game and runtime diagnostics", function()
             task.spawn(function()
                 local ok, report = pcall(self.controller.world.diagnostic, self.controller.world)
@@ -1909,12 +2388,17 @@ function UI:refresh()
     local controller, session = self.controller, self.runtime.session
     self.start.Text = controller.running and "STOP MIRAGEHOP" or "START MIRAGEHOP"
     self.start.BackgroundColor3 = controller.running and colors.red or colors.accent
+    local pending = self.runtime.activeAt and os.clock() - self.runtime.activeAt or 0
+    local snapshot = Stats.snapshot(session, self.runtime.stats, pending)
+    if self.statsFrame then
+        self.statsFrame.Visible = self.runtime.config.statsOverlay
+        self.hudStatus.Text = controller.detail
+        self.hudStats.Text = self:statsText(snapshot)
+        self.hudReset.Text = controller.running and "Stop farming to reset" or "Reset session"
+    end
     if self.liveStatus then self.liveStatus.Text = controller.state .. "\n" .. controller.detail end
     if self.liveStats then
-        local activeSeconds = (session.activeSeconds or 0) + (self.runtime.activeAt and (os.clock() - self.runtime.activeAt) or 0)
-        local hours = math.max(activeSeconds / 3600, 1 / 3600)
-        self.liveStats.Text = string.format("%d scouts connected   ·   Relay: %s\n%d hop attempts   ·   %d encounters ended\n%d stingers observed   ·   %.0f / hour\n%d loot pickups attempted", controller.alts, controller.relayStatus,
-            session.hops, session.encounters, session.stingersGained, session.stingersGained / hours, session.lootAttempts)
+        self.liveStats.Text = self:statsText(snapshot) .. string.format("\n%d scouts · %d encounters ended", controller.alts, session.encounters)
     end
     if self.liveLog then
         local logs = self.runtime.logs
@@ -1930,6 +2414,26 @@ function UI:refresh()
         end
         if #lines == 1 then table.insert(lines, "Scouts appear here after connecting to this room.") end
         self.liveScouts.Text = table.concat(lines, "\n")
+    end
+    if self.liveRewards then
+        local lines = { "ITEM                 SESSION   ALL-TIME" }
+        for _, item in ipairs(Core.RewardItems) do
+            local gained = snapshot.rewards[item] or 0
+            local total = session.lifetime and session.lifetime.rewards and session.lifetime.rewards[item] or gained
+            if gained > 0 or total > 0 or table.find({ "Stinger", "Ticket", "Glue", "RedExtract", "BlueExtract" }, item) then
+                table.insert(lines, string.format("%-20s +%-8s +%s", item, tostring(gained), tostring(total)))
+            end
+        end
+        table.insert(lines, string.format("\n%d matching inventory gains / %d pickup attempts", snapshot.confirmedPickups, snapshot.attempts))
+        self.liveRewards.Text = table.concat(lines, "\n")
+    end
+    if self.liveWebhook then
+        local configured = self.runtime.secrets and self.runtime.secrets.webhookUrl ~= ""
+        self.liveWebhook.Text = (configured and "Webhook configured locally" or "No webhook configured") .. "\n" .. (self.runtime.notifications and self.runtime.notifications.status or "Disabled")
+    end
+    if self.liveVersions then
+        self.liveVersions.Text = "Script: " .. Core.Version .. "\nService: " .. tostring(self.runtime.serviceVersion or "Not checked")
+            .. "\nGitHub: " .. tostring(self.runtime.latestVersion or "Not checked") .. "\n" .. tostring(self.runtime.versionStatus or "Not checked")
     end
 end
 
@@ -1952,6 +2456,7 @@ local previous = environment.MirageHop
 if type(previous) == "table" and type(previous.destroy) == "function" then previous:destroy(true) end
 
 local runtime = Modules.Runtime.new()
+runtime.notifications = Modules.Notifications.new(runtime)
 local world = Modules.World.new(runtime)
 local controller = Modules.Controller.new(runtime, world)
 controller.ui = Modules.UI.new(controller)
