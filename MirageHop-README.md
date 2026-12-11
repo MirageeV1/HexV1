@@ -1,13 +1,15 @@
-# MirageHop 0.2
+# MirageHop hosted loader
 
-Development build of the Bee Swarm Simulator Lua script.
+Current development build: **0.3.0-dev**. Execute inside Bee Swarm Simulator using Real:
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/MirageeV1/HexV1/refs/heads/main/MirageHop.lua"))()
 ```
 
-GitHub hosts the Lua file. The current build still requires the local MirageHop Node service at `http://127.0.0.1:24819` for account coordination, server search, and teleport continuation. Start it from your local MirageHop project using `npm start` or `Start-MirageHop.ps1`. This repository currently contains the hosted bundle and this note; the service remains in your local project.
+The Lua file is hosted here. Start the local service from the MirageHop project folder on your PC with **START MirageHop.cmd** before farming; GitHub does not run the account-coordination service. After a local update, use **STOP MirageHop.cmd**, then **START MirageHop.cmd**, and re-execute this loader on every account.
 
-The UI supports independent Vicious, Sprout, and Windy hunts, target priorities, hourly Mondo scheduling, planter presets, searchable filters, and main/alt account coordination. Use the same room key across your accounts.
+Includes independent Vicious/Sprout/Windy hunts, main/alt scouting, tween travel and recovery, loot ordering, observed inventory rewards, a compact stats overlay, session/all-time totals, optional Discord summaries and script/service version checks. Mondo and reusable planter settings are also available. Discord reporting starts disabled; enter a webhook in Rewards only if you want reports. No webhook URL or room key is embedded in the public script.
 
-The development build passes its automated checks. Live game behavior and performance still need validation in Real.
+Counters depend on readable inventory and target death signals. All-time totals mean MirageHop's saved tracking history, not the account's full lifetime. Gameplay, native UI rendering and actual Discord delivery still need live validation; no stinger/hour performance claim has been measured.
+
+`MirageHop.version.json` contains the published script version, coordination protocol version and SHA256.
