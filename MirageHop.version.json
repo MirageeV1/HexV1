@@ -1,5 +1,8 @@
 {
-  "version": "0.4.0-dev",
+  "version": "0.4.1-dev",
   "protocolVersion": 2,
-  "sha256": "1150cc1466e20159df2488eb4f348b2ffd5fd5865f3d89310320f79536f621c9"
+  "sha256": "190915fb2848dc0c33945888fe0bcf709ebe1c63b548d6da4cfc61142e8f7126",
+  "iconSha256": "c4903b46b1a1018c33632f0bd0b590ebe40c1d1a81d0bd8f8f3efd9e97ea559c",
+  "avatarSha256": "b7d7c6393add6341d48ab8157d15608c10bab216bbd4a57b7115fdc20c52d8d3",
+  "iconConcept": "08"
 }
